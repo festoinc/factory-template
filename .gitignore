@@ -1,0 +1,9 @@
+# User secrets / local install inputs
+.env
+
+# Generated factory runtime state
+.factory/
+members-map.yaml
+
+# Installer Node dependencies
+tools/install/node_modules/

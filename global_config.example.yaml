@@ -1,0 +1,26 @@
+# Copy to global_config.yaml and edit. Relative paths resolve against the repo root.
+# Unknown/extra keys are rejected so typos fail fast.
+
+# Required global Pi provider id, passed to every member as PROVIDER.
+provider: anthropic
+
+members:
+  # Map key is the route name: must match ^[a-z0-9][a-z0-9-]*$ ("nginx" is reserved).
+  qa-member:
+    model: claude-sonnet-4-6          # required
+    instruction_file: roles/qa.md     # required, relative to repo root
+    playwright: true                  # optional, default false
+    git_access: false                 # optional, default false
+    # Optional git settings:
+    # git_repo: git@github.com:org/repo.git
+    # git_ssh_key: |
+    #   -----BEGIN OPENSSH PRIVATE KEY-----
+    #   ...
+    #   -----END OPENSSH PRIVATE KEY-----
+    # git_ssh_key_file: secrets/id_key
+
+  dev-member:
+    model: claude-sonnet-4-6
+    instruction_file: roles/dev.md
+    playwright: false
+    git_access: false

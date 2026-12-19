@@ -1,0 +1,13 @@
+{
+  "name": "factory-install",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Idempotent installer for the local team-member factory",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "yaml": "^2.8.1"
+  }
+}
