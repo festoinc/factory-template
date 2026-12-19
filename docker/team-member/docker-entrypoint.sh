@@ -33,13 +33,46 @@ esac
 mkdir -p "${DATA_DIR}" "${DATA_DIR}/pi-agent" "${WORKSPACE}"
 
 # 2. Stage role instructions into the member's own agent directory.
+AGENTS_PATH="${DATA_DIR}/pi-agent/AGENTS.md"
+
+if [[ -n "${PROJECT_FILE:-}" ]]; then
+  if [[ ! -e "${PROJECT_FILE}" ]]; then
+    fail "PROJECT_FILE does not exist: ${PROJECT_FILE}"
+  fi
+  if [[ ! -f "${PROJECT_FILE}" ]]; then
+    fail "PROJECT_FILE is not a regular file: ${PROJECT_FILE}"
+  fi
+  if [[ ! -r "${PROJECT_FILE}" ]] || ! head -c 0 "${PROJECT_FILE}" >/dev/null 2>&1; then
+    fail "PROJECT_FILE is not readable: ${PROJECT_FILE}"
+  fi
+fi
+
 if [[ -n "${INSTRUCTION_FILE:-}" ]]; then
   if [[ ! -f "${INSTRUCTION_FILE}" ]]; then
     fail "INSTRUCTION_FILE does not exist: ${INSTRUCTION_FILE}"
   fi
-  cp "${INSTRUCTION_FILE}" "${DATA_DIR}/pi-agent/AGENTS.md"
-  chmod 0644 "${DATA_DIR}/pi-agent/AGENTS.md"
-  log "Staged instruction file into ${DATA_DIR}/pi-agent/AGENTS.md"
+  cp "${INSTRUCTION_FILE}" "${AGENTS_PATH}"
+  chmod 0644 "${AGENTS_PATH}"
+  log "Staged instruction file into ${AGENTS_PATH}"
+fi
+
+# Append the final pointer line to the staged AGENTS.md (never embed PROJECT.md
+# content). The role file is freshly staged each start, so this is not duplicated.
+if [[ -n "${PROJECT_FILE:-}" ]]; then
+  POINTER_LINE="Project details are available in ${PROJECT_FILE}"
+  if [[ -f "${AGENTS_PATH}" && -s "${AGENTS_PATH}" ]]; then
+    current_last_line="$(tail -n 1 "${AGENTS_PATH}" 2>/dev/null || true)"
+    if [[ "${current_last_line}" != "${POINTER_LINE}" ]]; then
+      if [[ "$(tail -c 1 "${AGENTS_PATH}" | wc -l | tr -d ' ')" == "0" ]]; then
+        printf '\n' >> "${AGENTS_PATH}"
+      fi
+      printf '\n%s\n' "${POINTER_LINE}" >> "${AGENTS_PATH}"
+    fi
+  else
+    printf '%s\n' "${POINTER_LINE}" > "${AGENTS_PATH}"
+  fi
+  chmod 0644 "${AGENTS_PATH}"
+  log "Appended project description pointer to ${AGENTS_PATH} (${PROJECT_FILE})"
 fi
 
 # 3. Git setup.

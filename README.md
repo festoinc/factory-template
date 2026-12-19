@@ -9,18 +9,31 @@ Requirements: Docker (daemon reachable), Node.js >= 20, npm.
 
 ```bash
 cp .env.example .env
+cp templates/PROJECT.md PROJECT.md
 cp global_config.example.yaml global_config.yaml
-# edit .env, global_config.yaml, and the referenced instruction files
+# edit .env, PROJECT.md, global_config.yaml, and the referenced instruction files
 ./install.sh
 ```
 
-`install.sh` validates `.env` and `global_config.yaml`, builds `team-member:local`
-locally from `docker/team-member`, reconciles one `factory-<route>` container per
-member and `factory-nginx` on `factory-net`, regenerates `members-map.yaml` and
-`.factory/nginx/members.conf` atomically, then verifies health and Bearer-token
-pass-through through nginx at `http://127.0.0.1:9000`.
+`PROJECT.md` at the repo root is mandatory: copy it from `templates/PROJECT.md`,
+fill in the project description/rules, and remove template instructions and
+placeholders before installing. It must be a non-empty regular file and must not
+contain secrets. `install.sh` validates `.env`, `global_config.yaml`, and
+`PROJECT.md`, builds `team-member:local` locally from `docker/team-member`,
+reconciles one `factory-<route>` container per member and `factory-nginx` on
+`factory-net`, regenerates `members-map.yaml` and `.factory/nginx/members.conf`
+atomically, then verifies health and Bearer-token pass-through through nginx at
+`http://127.0.0.1:9000`.
 
 - `.env` must define non-empty `PROVIDER_API_KEY` and `MEMBER_API_TOKEN`.
+- `PROJECT.md` must exist, be a regular non-empty file (whitespace-only is
+  rejected), and stay free of secrets. Its content is mounted read-only into every
+  member at `/var/project.md`; each member's staged `AGENTS.md` ends with
+  `Project details are available in /var/project.md` (content is not embedded in
+  `AGENTS.md`). The manager reads `PROJECT.md` at the runtime repo root and its
+  `AGENTS.md` ends with `Project details are available in PROJECT.md`. Editing
+  `PROJECT.md` and rerunning `./install.sh` recreates member containers while
+  preserving workspace and `/data`.
 - `global_config.yaml` requires global `provider` and at least one member.
   Member keys are route names matching `^[a-z0-9][a-z0-9-]*$`; `nginx` is reserved
   because it collides with the gateway container name.
@@ -31,9 +44,10 @@ pass-through through nginx at `http://127.0.0.1:9000`.
   resolve against the repo root; instruction and key files must be regular files.
 - Member runtime data lives under `.factory/members/<route>/{workspace,data}` and
   is preserved across reruns and container recreation. Existing unchanged
-  containers are left running; changed config/image/instruction content recreates
-  only the affected member, and members removed from the config have their stale
-  managed container removed while their data directories are kept.
+  containers are left running; changed config/image/instruction/`PROJECT.md`
+  content recreates the affected member containers, and members removed from the
+  config have their stale managed container removed while their data directories
+  are kept.
 - An authenticated call uses `Authorization: Bearer $MEMBER_API_TOKEN` from
   `.env` (the installer never prints the token or provider key).
 

@@ -198,9 +198,39 @@ function resolveRelativeFile(repoRoot, rawPath, label) {
   return absPath;
 }
 
+function loadProjectDescription(repoRoot) {
+  const projectPath = path.join(repoRoot, 'PROJECT.md');
+  let stat;
+  try {
+    stat = fs.statSync(projectPath);
+  } catch {
+    throw new ConfigError(
+      `Missing PROJECT.md at ${projectPath} (copy templates/PROJECT.md to PROJECT.md and fill it in before running install.sh)`,
+    );
+  }
+  if (!stat.isFile()) {
+    throw new ConfigError(`PROJECT.md must be a regular file: ${projectPath}`);
+  }
+  let content;
+  try {
+    content = fs.readFileSync(projectPath, 'utf8');
+  } catch (err) {
+    throw new ConfigError(
+      `Unable to read PROJECT.md at ${projectPath}: ${err.code || err.message}`,
+    );
+  }
+  if (content.trim().length === 0) {
+    throw new ConfigError(
+      `PROJECT.md at ${projectPath} must be a non-empty file (copy templates/PROJECT.md and fill it in before running install.sh)`,
+    );
+  }
+  return { projectPath, content, digest: sha256(content) };
+}
+
 export function loadAndValidateInputs(repoRoot) {
   const env = loadEnv(repoRoot);
   const raw = parseGlobalConfig(repoRoot);
+  const project = loadProjectDescription(repoRoot);
   const provider = requireNonEmptyString(raw.provider, 'provider');
 
   if (!isPlainObject(raw.members)) {
@@ -291,6 +321,7 @@ export function loadAndValidateInputs(repoRoot) {
       API_TOKEN: env.memberApiToken,
       PLAYWRIGHT: playwright ? '1' : '0',
       INSTRUCTION_FILE: '/var/ok.md',
+      PROJECT_FILE: '/var/project.md',
       GIT_ACCESS: gitAccess ? '1' : '0',
     };
     if (gitRepo !== undefined) envMap.GIT_REPO = gitRepo;
@@ -311,6 +342,13 @@ export function loadAndValidateInputs(repoRoot) {
         mode: 'ro',
         contentSha256: instruction.digest,
       },
+      {
+        type: 'bind',
+        source: project.projectPath,
+        target: '/var/project.md',
+        mode: 'ro',
+        contentSha256: project.digest,
+      },
     ];
     if (gitKeyFileAbs !== undefined) {
       mounts.push({
@@ -329,6 +367,8 @@ export function loadAndValidateInputs(repoRoot) {
       instructionFile,
       instructionAbs,
       instructionSha256: instruction.digest,
+      projectPath: project.projectPath,
+      projectSha256: project.digest,
       playwright,
       gitAccess,
       gitRepo,
@@ -362,6 +402,7 @@ export function computeMemberSpecHash(member, imageId) {
     name: member.name,
     route: member.route,
     imageId,
+    projectSha256: member.projectSha256,
     env: member.env,
     mounts: member.mounts,
   };
