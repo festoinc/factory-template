@@ -37,8 +37,8 @@ pass-through through nginx at `http://127.0.0.1:9000`.
 - An authenticated call uses `Authorization: Bearer $MEMBER_API_TOKEN` from
   `.env` (the installer never prints the token or provider key).
 
-Install validation and reconciliation are idempotent. `delete.sh` is a later phase
-and is not part of this install script.
+Install validation and reconciliation are idempotent. See Delete below for full
+teardown.
 
 ## Stop
 
@@ -62,3 +62,33 @@ and exits 0. If any container fails to stop, it continues with the rest, reports
 the failure(s), and exits non-zero. If Docker is unavailable it prints a clear
 error and exits non-zero. Re-running `./install.sh` after `./stop.sh` starts the
 existing containers and preserves workspace and `/data` state.
+
+## Delete
+
+Run from the repo root to completely tear down the factory:
+
+```bash
+./delete.sh
+```
+
+`delete.sh` requires Docker to be reachable and fails non-zero without deleting
+any files if it is not. It stops managed containers gracefully with
+`docker stop --time 30` (nginx first, then members), then removes every container
+labeled `factory.managed=true` with `docker rm -f -v` (including anonymous
+volumes). If any managed container cannot be removed, it aborts before deleting
+data and exits non-zero. It removes the `factory-net` network when present,
+never force-removing unrelated containers; a network in use is reported as a
+failure.
+
+It then deletes only `.factory/` and `members-map.yaml` under the repo root,
+which removes member workspaces and `/data` state (SQLite, Pi sessions, SSH keys,
+Playwright cache, nginx generated config). It preserves `.env`,
+`global_config.yaml`, instruction/role files, the rest of the repo, the
+`team-member:local` and `nginx:1.27-alpine` images, and all unrelated Docker
+containers, images, networks, and volumes. It never runs `docker system prune`
+or touches paths outside the repo, and it prints a summary of stopped/removed
+containers, network status, deleted paths, preserved inputs/images, and failures.
+
+Delete is non-interactive and idempotent: it works from a running, stopped, or
+partially deleted factory, and exits 0 with a clear already-clean message when
+nothing is left. Re-running `./install.sh` afterwards recreates a fresh factory.
