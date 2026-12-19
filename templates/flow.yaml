@@ -1,0 +1,170 @@
+# flow.yaml — TEMPLATE
+# Copy to the runtime repo root as `flow.yaml` and customize for this project.
+# The manager follows these stages as workflow guidance; remove stages you do not need.
+#
+# Stage ownership (required on every stage):
+#   owner: member -> handled by a team-member container; `member` is REQUIRED and
+#                    must be a route name from members-map.yaml
+#   owner: human  -> handled by the user; the manager must never assign it to a
+#                    member; omit `member`
+#   `gate: human` is different: it is an approval checkpoint after the stage owner
+#   finishes, not ownership of the work.
+#
+# Stage fields:
+#   id            required unique stage id
+#   name          human-readable stage name
+#   owner         required: member | human
+#   member        route name from members-map.yaml (required for owner: member; omit for human)
+#   goal          short objective for the stage
+#   instructions  detail for the owner (member task prompt or human instruction)
+#   inputs        artifacts/files to prepare or present before the stage
+#   outputs       expected files/dirs relative to member /workspace (member stages),
+#                 or the user's decision/result/artifacts (human stages)
+#   acceptance    checks the manager verifies before advancing
+#   gate          auto | human (default auto); human pauses for user approval after stage
+#   next          next stage id, `done`, or a list of { when, to } branches
+#   on_failure    retry | stop | <stage id> (guidance for the manager)
+
+name: idea-to-production
+description: >
+  Describe the outcome this flow delivers for the project.
+
+stages:
+  - id: discovery
+    name: Discovery
+    owner: member
+    member: analyst                # replace with a route from members-map.yaml
+    goal: >
+      Turn the idea into a product brief and acceptance criteria.
+    instructions: |
+      Document assumptions instead of asking interactive questions.
+      Produce docs/product-brief.md and docs/acceptance.md in /workspace.
+    inputs: []
+    outputs:
+      - docs/product-brief.md
+      - docs/acceptance.md
+    acceptance:
+      - Brief states the problem, users, goals, scope, and non-goals
+      - Acceptance criteria are concrete and testable
+    gate: auto
+    next: product-confirmation
+    on_failure: stop
+
+  - id: product-confirmation
+    name: Product scope confirmation (human)
+    owner: human
+    goal: >
+      Review the product brief and acceptance criteria, then confirm or adjust scope.
+    instructions: |
+      Present docs/product-brief.md and docs/acceptance.md to the user and ask for
+      explicit confirmation or changes. Record the user's decision. Do not assign
+      this stage to a team member.
+    inputs:
+      - docs/product-brief.md
+      - docs/acceptance.md
+    outputs:
+      - User-confirmed scope and acceptance criteria (recorded in tracker/reply)
+    acceptance:
+      - User explicitly confirms the brief/acceptance criteria or provides changes
+    gate: auto
+    next: architecture
+    on_failure: stop
+
+  - id: architecture
+    name: Architecture
+    owner: member
+    member: architect
+    goal: >
+      Design the solution and produce an actionable implementation plan.
+    instructions: |
+      Use the product brief and acceptance criteria as inputs.
+    inputs:
+      - docs/product-brief.md
+      - docs/acceptance.md
+    outputs:
+      - docs/architecture.md
+    acceptance:
+      - Architecture covers components, data, interfaces, and risks
+      - Implementation plan is actionable
+    gate: auto
+    next: implementation
+    on_failure: retry
+
+  - id: implementation
+    name: Implementation
+    owner: member
+    member: developer
+    goal: >
+      Implement the approved plan.
+    instructions: |
+      Follow docs/architecture.md. Run relevant checks/tests before reporting done.
+    inputs:
+      - docs/architecture.md
+    outputs:
+      - src/
+    acceptance:
+      - Requested functionality is implemented
+      - Relevant checks/tests pass
+    gate: auto
+    next: review
+    on_failure: stop
+
+  - id: review
+    name: Review
+    owner: member
+    member: reviewer
+    goal: >
+      Review the implementation against the acceptance criteria and architecture.
+    instructions: |
+      Report pass or fail with concrete findings.
+    inputs:
+      - docs/acceptance.md
+      - docs/architecture.md
+    outputs:
+      - reports/review.md
+      - reports/review.json
+    acceptance:
+      - Review verdict and findings are recorded
+    gate: auto
+    next:
+      - when: "result.outcome == 'pass'"
+        to: qa
+      - when: "result.outcome == 'fail'"
+        to: implementation
+    on_failure: retry
+
+  - id: qa
+    name: QA
+    owner: member
+    member: qa
+    goal: >
+      Verify the implementation end-to-end and report release readiness.
+    instructions: |
+      Execute checks/tests and document results.
+    inputs:
+      - docs/acceptance.md
+    outputs:
+      - reports/qa.md
+    acceptance:
+      - Tests/checks were executed with documented results
+      - Go/no-go recommendation is recorded
+    gate: auto
+    next: release
+    on_failure: retry
+
+  - id: release
+    name: Release
+    owner: member
+    member: deployer
+    goal: >
+      Prepare release artifacts and deployment instructions.
+    instructions: |
+      Document the release steps and artifacts.
+    inputs: []
+    outputs:
+      - reports/release.md
+    acceptance:
+      - Release steps and artifacts are documented
+    gate: human
+    next: done
+    on_failure: stop
