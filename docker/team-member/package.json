@@ -1,0 +1,23 @@
+{
+  "name": "team-member",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Generic Pi team-member container: SQLite task queue + REST API",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "test": "node test/smoke.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "playwright": "1.66.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}

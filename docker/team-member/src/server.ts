@@ -1,0 +1,567 @@
+import { existsSync, mkdirSync } from "node:fs";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { timingSafeEqual } from "node:crypto";
+import {
+  createLogger,
+  errorMessage,
+  loadConfig,
+  redactSecrets,
+  type AppConfig,
+  type Logger,
+} from "./config.js";
+import { TaskStore, TASK_STATUSES, TERMINAL_STATUSES, type TaskRecord, type TaskStatus } from "./db.js";
+import { PiRunner, type Runner } from "./pi-runner.js";
+import { Worker } from "./worker.js";
+
+const MAX_BODY_BYTES = 1024 * 1024;
+const DEFAULT_LIST_LIMIT = 50;
+
+export interface StartServerOptions {
+  config?: AppConfig;
+  db?: TaskStore;
+  runner?: Runner;
+  worker?: Worker;
+  logger?: Logger;
+  host?: string;
+  port?: number;
+}
+
+export interface StartedServer {
+  config: AppConfig;
+  db: TaskStore;
+  runner: Runner;
+  worker: Worker;
+  server: http.Server;
+  port: number;
+  url: string;
+  close(): Promise<void>;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+function sleepOrAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    timer.unref?.();
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  if (res.writableEnded) return;
+  const payload = JSON.stringify(body);
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Content-Length", Buffer.byteLength(payload));
+  res.setHeader("Cache-Control", "no-store");
+  res.end(payload);
+}
+
+function safeTokenEqual(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) {
+    timingSafeEqual(a, a);
+    return false;
+  }
+  return timingSafeEqual(a, b);
+}
+
+type BodyResult =
+  | { ok: true; value: unknown }
+  | { ok: false; status: number; error: string };
+
+function readJsonBody(req: IncomingMessage): Promise<BodyResult> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    let done = false;
+    const finish = (result: BodyResult) => {
+      if (done) return;
+      done = true;
+      resolve(result);
+    };
+
+    req.on("data", (chunk: Buffer | string) => {
+      const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      size += buffer.length;
+      if (size > MAX_BODY_BYTES) {
+        tooLarge = true;
+      } else {
+        chunks.push(buffer);
+      }
+    });
+    req.on("end", () => {
+      if (tooLarge) {
+        finish({ ok: false, status: 413, error: "request body too large" });
+        return;
+      }
+      const raw = Buffer.concat(chunks).toString("utf8");
+      if (raw.trim() === "") {
+        finish({ ok: false, status: 400, error: "request body must be JSON" });
+        return;
+      }
+      try {
+        finish({ ok: true, value: JSON.parse(raw) });
+      } catch {
+        finish({ ok: false, status: 400, error: "invalid JSON body" });
+      }
+    });
+    req.on("error", () => {
+      finish({ ok: false, status: 400, error: "failed to read request body" });
+    });
+  });
+}
+
+function decodeId(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function waitForTerminalTask(
+  db: TaskStore,
+  id: string,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<TaskRecord | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    let task: TaskRecord | null;
+    try {
+      task = db.getTask(id);
+    } catch {
+      return null;
+    }
+    if (!task) return null;
+    if (TERMINAL_STATUSES.has(task.status)) return task;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return task;
+    await sleepOrAbort(Math.min(100, remaining), signal);
+    if (signal.aborted) {
+      try {
+        return db.getTask(id);
+      } catch {
+        return task;
+      }
+    }
+  }
+}
+
+export async function startServer(options: StartServerOptions = {}): Promise<StartedServer> {
+  const config = options.config ?? loadConfig(process.env);
+  const logger = options.logger ?? createLogger(config);
+
+  mkdirSync(config.dataDir, { recursive: true });
+  mkdirSync(config.workspace, { recursive: true });
+  mkdirSync(config.agentDir, { recursive: true });
+
+  const db = options.db ?? new TaskStore(config.dbPath);
+  const ownsDb = !options.db;
+  const ownsRunner = !options.runner;
+  const startedAt = Date.now();
+  const shutdownController = new AbortController();
+
+  let runner: Runner;
+  let worker: Worker;
+  try {
+    const recovered = db.recoverInterruptedTasks("interrupted by server restart");
+    if (recovered > 0) {
+      logger.warn(`Marked ${recovered} task(s) as interrupted after restart`);
+    }
+
+    runner = options.runner ?? new PiRunner({ config, db, logger });
+    try {
+      await runner.initialize();
+    } catch (error) {
+      logger.warn(`Runner initialization failed: ${errorMessage(error)}`);
+    }
+
+    worker = options.worker ?? new Worker({ config, db, runner, logger });
+  } catch (error) {
+    if (ownsDb) db.close();
+    throw error;
+  }
+
+  const server = http.createServer((req, res) => {
+    void handleRequest(req, res).catch((error) => {
+      logger.error(`Unhandled request error: ${errorMessage(error)}`);
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: "internal server error" });
+      } else {
+        res.end();
+      }
+    });
+  });
+
+  async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://localhost");
+    } catch {
+      sendJson(res, 400, { error: "bad request" });
+      return;
+    }
+
+    let pathname = url.pathname;
+    if (pathname.length > 1 && pathname.endsWith("/")) {
+      pathname = pathname.slice(0, -1);
+    }
+    const method = (req.method ?? "GET").toUpperCase();
+
+    if (pathname === "/health") {
+      if (method !== "GET") {
+        sendJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (pathname === "/api/v1" || pathname.startsWith("/api/v1/")) {
+      if (config.apiToken === null) {
+        sendJson(res, 503, { error: "API_TOKEN not configured" });
+        return;
+      }
+      const header = req.headers.authorization;
+      let provided: string | null = null;
+      if (typeof header === "string") {
+        const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+        if (match) provided = match[1];
+      }
+      if (provided === null || !safeTokenEqual(provided, config.apiToken)) {
+        sendJson(res, 401, { error: "unauthorized" });
+        return;
+      }
+
+      if (pathname === "/api/v1/tasks") {
+        if (method === "POST") {
+          const body = await readJsonBody(req);
+          if (!body.ok) {
+            sendJson(res, body.status, { error: body.error });
+            return;
+          }
+          const value = body.value;
+          if (value === null || typeof value !== "object" || Array.isArray(value)) {
+            sendJson(res, 400, { error: "request body must be a JSON object" });
+            return;
+          }
+          const record = value as Record<string, unknown>;
+          if (typeof record.message !== "string" || record.message.trim() === "") {
+            sendJson(res, 400, { error: "message is required and must be a non-empty string" });
+            return;
+          }
+          let idempotencyKey: string | null = null;
+          if (record.idempotency_key !== undefined && record.idempotency_key !== null) {
+            if (
+              typeof record.idempotency_key !== "string" ||
+              record.idempotency_key.trim() === ""
+            ) {
+              sendJson(res, 400, { error: "idempotency_key must be a non-empty string" });
+              return;
+            }
+            idempotencyKey = record.idempotency_key;
+          }
+
+          const { task, created } = db.createTask(record.message, idempotencyKey);
+          if (created) worker.notify();
+          sendJson(res, created ? 201 : 200, task);
+          return;
+        }
+        if (method === "GET") {
+          const statusParam = url.searchParams.get("status");
+          let status: TaskStatus | null = null;
+          if (statusParam !== null && statusParam !== "") {
+            if (!(TASK_STATUSES as readonly string[]).includes(statusParam)) {
+              sendJson(res, 400, { error: "invalid status filter" });
+              return;
+            }
+            status = statusParam as TaskStatus;
+          }
+          let limit = DEFAULT_LIST_LIMIT;
+          const limitParam = url.searchParams.get("limit");
+          if (limitParam !== null && limitParam !== "") {
+            if (!/^\d+$/.test(limitParam)) {
+              sendJson(res, 400, { error: "limit must be a positive integer" });
+              return;
+            }
+            limit = Number(limitParam);
+            if (!Number.isSafeInteger(limit) || limit < 1) {
+              sendJson(res, 400, { error: "limit must be a positive integer" });
+              return;
+            }
+          }
+          const tasks = db.listTasks({ status, limit });
+          sendJson(res, 200, tasks);
+          return;
+        }
+        sendJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+
+      if (pathname === "/api/v1/status") {
+        if (method !== "GET") {
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        const counts = db.countByStatus();
+        const runningTask = db.getRunningTask();
+        let modelReady = false;
+        try {
+          modelReady = await runner.isModelReady();
+        } catch {
+          modelReady = false;
+        }
+        let sessionId: string | null = null;
+        try {
+          sessionId = await runner.getSessionId();
+        } catch (error) {
+          logger.warn(`Unable to resolve Pi session id: ${errorMessage(error)}`);
+        }
+        const playwrightReady =
+          config.playwright &&
+          existsSync(path.join(config.playwrightBrowsersPath, ".ready"));
+
+        sendJson(res, 200, {
+          model_ready: modelReady,
+          provider: config.provider,
+          model: config.model,
+          git_access: config.gitAccess,
+          playwright_enabled: config.playwright,
+          playwright_ready: playwrightReady,
+          busy: runningTask !== null,
+          current_task_id: runningTask?.id ?? null,
+          queue_counts: counts,
+          queued: counts.queued,
+          running: counts.running,
+          session_id: sessionId,
+          workspace: config.workspace,
+          uptime: Math.floor((Date.now() - startedAt) / 1000),
+        });
+        return;
+      }
+
+      if (pathname === "/api/v1/session/reset") {
+        if (method !== "POST") {
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        if (db.getRunningTask()) {
+          sendJson(res, 409, { error: "cannot reset session while a task is running" });
+          return;
+        }
+        const sessionId = await runner.resetSession();
+        sendJson(res, 200, { session_id: sessionId });
+        return;
+      }
+
+      const waitMatch = /^\/api\/v1\/tasks\/([^/]+)\/wait$/.exec(pathname);
+      if (waitMatch) {
+        if (method !== "GET") {
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        const id = decodeId(waitMatch[1]);
+        if (id === null) {
+          sendJson(res, 400, { error: "invalid task id" });
+          return;
+        }
+        const timeoutParam = url.searchParams.get("timeout");
+        let timeoutSeconds = 30;
+        if (timeoutParam !== null && timeoutParam !== "") {
+          const parsed = Number(timeoutParam);
+          if (!Number.isFinite(parsed) || parsed < 0) {
+            sendJson(res, 400, { error: "timeout must be a non-negative number of seconds" });
+            return;
+          }
+          timeoutSeconds = Math.min(60, parsed);
+        }
+        const task = await waitForTerminalTask(
+          db,
+          id,
+          timeoutSeconds * 1000,
+          shutdownController.signal,
+        );
+        if (!task) {
+          sendJson(res, 404, { error: "task not found" });
+          return;
+        }
+        sendJson(res, 200, task);
+        return;
+      }
+
+      const cancelMatch = /^\/api\/v1\/tasks\/([^/]+)\/cancel$/.exec(pathname);
+      if (cancelMatch) {
+        if (method !== "POST") {
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        const id = decodeId(cancelMatch[1]);
+        if (id === null) {
+          sendJson(res, 400, { error: "invalid task id" });
+          return;
+        }
+        const task = await worker.requestCancel(id);
+        if (!task) {
+          sendJson(res, 404, { error: "task not found" });
+          return;
+        }
+        sendJson(res, 200, task);
+        return;
+      }
+
+      const taskMatch = /^\/api\/v1\/tasks\/([^/]+)$/.exec(pathname);
+      if (taskMatch) {
+        if (method !== "GET") {
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        const id = decodeId(taskMatch[1]);
+        if (id === null) {
+          sendJson(res, 400, { error: "invalid task id" });
+          return;
+        }
+        const task = db.getTask(id);
+        if (!task) {
+          sendJson(res, 404, { error: "task not found" });
+          return;
+        }
+        sendJson(res, 200, task);
+        return;
+      }
+
+      sendJson(res, 404, { error: "not found" });
+      return;
+    }
+
+    sendJson(res, 404, { error: "not found" });
+  }
+
+  const host = options.host ?? "0.0.0.0";
+  const requestedPort = options.port ?? config.port;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => {
+        server.removeListener("listening", onListening);
+        reject(error);
+      };
+      const onListening = () => {
+        server.removeListener("error", onError);
+        resolve();
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(requestedPort, host);
+    });
+  } catch (error) {
+    if (ownsRunner) {
+      try {
+        await runner.dispose();
+      } catch {
+        // Ignore cleanup failures.
+      }
+    }
+    if (ownsDb) db.close();
+    throw error;
+  }
+
+  const address = server.address();
+  const actualPort = address && typeof address === "object" ? address.port : requestedPort;
+  worker.start();
+  logger.info(
+    `Listening on ${host}:${actualPort} (workspace=${config.workspace}, data=${config.dataDir})`,
+  );
+
+  let closePromise: Promise<void> | null = null;
+  const close = (): Promise<void> => {
+    if (closePromise) return closePromise;
+    closePromise = (async () => {
+      shutdownController.abort();
+      const serverClosed = new Promise<void>((resolve) => {
+        try {
+          server.close(() => resolve());
+        } catch {
+          resolve();
+        }
+      });
+      try {
+        await worker.shutdown();
+      } catch (error) {
+        logger.warn(`Worker shutdown error: ${errorMessage(error)}`);
+      }
+      server.closeAllConnections?.();
+      await Promise.race([serverClosed, sleep(2000)]);
+      if (ownsRunner) {
+        try {
+          await runner.dispose();
+        } catch (error) {
+          logger.warn(`Runner dispose error: ${errorMessage(error)}`);
+        }
+      }
+      if (ownsDb) db.close();
+    })();
+    return closePromise;
+  };
+
+  return {
+    config,
+    db,
+    runner,
+    worker,
+    server,
+    port: actualPort,
+    url: `http://127.0.0.1:${actualPort}`,
+    close,
+  };
+}
+
+async function main(): Promise<void> {
+  const config = loadConfig(process.env);
+  const logger = createLogger(config);
+  const started = await startServer({ config, logger });
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info(`Received ${signal}, shutting down`);
+    try {
+      await started.close();
+    } catch (error) {
+      logger.error(`Shutdown error: ${errorMessage(error)}`);
+    }
+    process.exit(0);
+  };
+
+  process.on("SIGTERM", () => {
+    void shutdown("SIGTERM");
+  });
+  process.on("SIGINT", () => {
+    void shutdown("SIGINT");
+  });
+}
+
+const entryPath = process.argv[1];
+if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
+  main().catch((error) => {
+    const logger = createLogger();
+    logger.error(`Fatal startup error: ${redactSecrets(errorMessage(error), {})}`);
+    process.exit(1);
+  });
+}
