@@ -227,10 +227,40 @@ function loadProjectDescription(repoRoot) {
   return { projectPath, content, digest: sha256(content) };
 }
 
+function loadTasksGuide(repoRoot) {
+  const guidePath = path.join(repoRoot, 'how_to_work_with_tasks.md');
+  let stat;
+  try {
+    stat = fs.statSync(guidePath);
+  } catch {
+    throw new ConfigError(
+      `Missing how_to_work_with_tasks.md at ${guidePath} (this file should ship with the factory repo)`,
+    );
+  }
+  if (!stat.isFile()) {
+    throw new ConfigError(`how_to_work_with_tasks.md must be a regular file: ${guidePath}`);
+  }
+  let content;
+  try {
+    content = fs.readFileSync(guidePath, 'utf8');
+  } catch (err) {
+    throw new ConfigError(
+      `Unable to read how_to_work_with_tasks.md at ${guidePath}: ${err.code || err.message}`,
+    );
+  }
+  if (content.trim().length === 0) {
+    throw new ConfigError(
+      `how_to_work_with_tasks.md at ${guidePath} must be a non-empty file`,
+    );
+  }
+  return { guidePath, content, digest: sha256(content) };
+}
+
 export function loadAndValidateInputs(repoRoot) {
   const env = loadEnv(repoRoot);
   const raw = parseGlobalConfig(repoRoot);
   const project = loadProjectDescription(repoRoot);
+  const tasksGuide = loadTasksGuide(repoRoot);
   const provider = requireNonEmptyString(raw.provider, 'provider');
 
   if (!isPlainObject(raw.members)) {
@@ -322,6 +352,7 @@ export function loadAndValidateInputs(repoRoot) {
       PLAYWRIGHT: playwright ? '1' : '0',
       INSTRUCTION_FILE: '/var/ok.md',
       PROJECT_FILE: '/var/project.md',
+      TASKS_GUIDE_FILE: '/var/how_to_work_with_tasks.md',
       GIT_ACCESS: gitAccess ? '1' : '0',
     };
     if (gitRepo !== undefined) envMap.GIT_REPO = gitRepo;
@@ -349,6 +380,13 @@ export function loadAndValidateInputs(repoRoot) {
         mode: 'ro',
         contentSha256: project.digest,
       },
+      {
+        type: 'bind',
+        source: tasksGuide.guidePath,
+        target: '/var/how_to_work_with_tasks.md',
+        mode: 'ro',
+        contentSha256: tasksGuide.digest,
+      },
     ];
     if (gitKeyFileAbs !== undefined) {
       mounts.push({
@@ -369,6 +407,8 @@ export function loadAndValidateInputs(repoRoot) {
       instructionSha256: instruction.digest,
       projectPath: project.projectPath,
       projectSha256: project.digest,
+      tasksGuidePath: tasksGuide.guidePath,
+      tasksGuideSha256: tasksGuide.digest,
       playwright,
       gitAccess,
       gitRepo,

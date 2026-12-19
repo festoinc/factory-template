@@ -31,10 +31,12 @@ docker run -d --name member \
   -e PLAYWRIGHT=0 \
   -e INSTRUCTION_FILE=/var/ok.md \
   -e PROJECT_FILE=/var/project.md \
+  -e TASKS_GUIDE_FILE=/var/how_to_work_with_tasks.md \
   -v member-data:/data \
   -v ./workspace:/workspace \
   -v ./roles/developer.md:/var/ok.md:ro \
   -v ./PROJECT.md:/var/project.md:ro \
+  -v ./how_to_work_with_tasks.md:/var/how_to_work_with_tasks.md:ro \
   team-member:phase1
 ```
 
@@ -52,7 +54,8 @@ docker run -d --name member \
 | `GIT_REPO` | — | Clone URL cloned into `/workspace` only if `GIT_ACCESS=1` and `/workspace` is empty. Ignored with a warning when `GIT_ACCESS=0`. |
 | `API_TOKEN` | — | Bearer token for `/api/v1/*`. If unset/empty, every `/api/v1/*` request returns `503` (no open mode). |
 | `INSTRUCTION_FILE` | — | Path inside container to the role instruction file. Copied to `/data/pi-agent/AGENTS.md`; missing file fails startup fast. |
-| `PROJECT_FILE` | — | Path inside container to the read-only project description (installed members use `/var/project.md`). Must exist, be a regular file, and be readable when set, otherwise startup fails fast. Its content is **not** concatenated into `AGENTS.md`; instead the entrypoint appends the final pointer line `Project details are available in <PROJECT_FILE>` after a blank line in the staged `/data/pi-agent/AGENTS.md`. If `INSTRUCTION_FILE` is unset, it creates `AGENTS.md` with just the pointer line. When unset, no pointer line is added (standalone behavior unchanged). |
+| `PROJECT_FILE` | — | Path inside container to the read-only project description (installed members use `/var/project.md`). Must exist, be a regular file, and be readable when set, otherwise startup fails fast. Its content is **not** concatenated into `AGENTS.md`; instead the entrypoint appends the pointer line `Project details are available in <PROJECT_FILE>` after a blank line in the staged `/data/pi-agent/AGENTS.md`. If `INSTRUCTION_FILE` is unset, it creates `AGENTS.md` with the pointer line. When unset, no project pointer line is added (standalone behavior unchanged). |
+| `TASKS_GUIDE_FILE` | — | Path inside container to the read-only task/result guide (installed members use `/var/how_to_work_with_tasks.md`). Validated like `PROJECT_FILE`. Adds the pointer line `Please read how to work with tasks here: <TASKS_GUIDE_FILE>` to the staged `/data/pi-agent/AGENTS.md` before the project pointer line. |
 | `PORT` | `8080` | HTTP listen port. |
 | `WORKSPACE` | `/workspace` | Agent working directory and repository mount point. |
 | `DATA_DIR` | `/data` | Persistent state root (SQLite, Pi agent/session state, SSH key/known_hosts, Playwright cache). |
@@ -64,12 +67,13 @@ Notes:
 - `GIT_ACCESS=1` installs the SSH key (if provided), prepares `/data/ssh/known_hosts` for `github.com`, `gitlab.com`, and `bitbucket.org` via `ssh-keyscan` (best effort), sets `GIT_SSH_COMMAND` with `IdentitiesOnly=yes` / `UserKnownHostsFile` / `StrictHostKeyChecking=accept-new`, adds `safe.directory` for the workspace, sets default commit identity if absent, and clones `GIT_REPO` into an empty workspace. A populated workspace is never overwritten.
 - `PLAYWRIGHT=1` exports `PLAYWRIGHT_BROWSERS_PATH=$DATA_DIR/playwright` and, if `.ready` is absent, runs `npx --no-install playwright install --with-deps chromium`; on success it writes `.ready`. On failure it logs the error and the server continues with `playwright_ready: false`. Subsequent starts with the same `/data` reuse the cache.
 - Persistent state is kept under `/data`; workspace files live under `/workspace`.
-- `PROJECT_FILE` (installed as `/var/project.md`, bind-mounted read-only from the host `PROJECT.md`) is the project-wide description/rules file. The entrypoint validates it and appends exactly one final line to the staged `/data/pi-agent/AGENTS.md`: `Project details are available in /var/project.md`, separated from the role instructions by a blank line. It handles role files without a trailing newline and never duplicates the line on restarts. `PROJECT.md` content is not embedded in `AGENTS.md`; members read `/var/project.md` on demand. If `PROJECT_FILE` is set without `INSTRUCTION_FILE`, `AGENTS.md` is created containing the pointer line.
+- `PROJECT_FILE` (installed as `/var/project.md`, bind-mounted read-only from the host `PROJECT.md`) is the project-wide description/rules file. The entrypoint validates it and appends the pointer line to the staged `/data/pi-agent/AGENTS.md`: `Project details are available in /var/project.md`, separated from the role instructions/previous pointer line by a blank line. It handles role files without a trailing newline and never duplicates pointer lines on restarts. `PROJECT.md` content is not embedded in `AGENTS.md`; members read `/var/project.md` on demand. If `PROJECT_FILE` is set without `INSTRUCTION_FILE`, `AGENTS.md` is created containing the pointer line.
+- `TASKS_GUIDE_FILE` (installed as `/var/how_to_work_with_tasks.md`, bind-mounted read-only from the host `how_to_work_with_tasks.md`) explains the `report_result` tool and task status/result fields. The entrypoint appends `Please read how to work with tasks here: /var/how_to_work_with_tasks.md` before the project pointer line in `/data/pi-agent/AGENTS.md`. Its content is not embedded in `AGENTS.md`.
 
 ### Startup sequence (`docker-entrypoint.sh`)
 
 1. Create `$DATA_DIR`, `$DATA_DIR/pi-agent`, and `$WORKSPACE`.
-2. If `PROJECT_FILE` is set, validate that it exists, is a regular file, and is readable (fail clearly otherwise). If `INSTRUCTION_FILE` is set, copy it to `$DATA_DIR/pi-agent/AGENTS.md` (fail if missing); if unset, an existing staged `AGENTS.md` in `/data` is reused. Then, if `PROJECT_FILE` is set, append a blank line and the final pointer line `Project details are available in ${PROJECT_FILE}` to `$DATA_DIR/pi-agent/AGENTS.md` (creating it with the pointer if no instruction file exists), without embedding the project file content.
+2. If `PROJECT_FILE` and/or `TASKS_GUIDE_FILE` are set, validate that each exists, is a regular file, and is readable (fail clearly otherwise). If `INSTRUCTION_FILE` is set, copy it to `$DATA_DIR/pi-agent/AGENTS.md` (fail if missing); if unset, an existing staged `AGENTS.md` in `/data` is reused. Then append any missing pointer lines in order: `Please read how to work with tasks here: ${TASKS_GUIDE_FILE}` (when set), then `Project details are available in ${PROJECT_FILE}` (when set), each separated by a blank line, without embedding the referenced file contents. When no instruction file exists, create `AGENTS.md` with the pointer lines.
 3. Configure git (`GIT_ACCESS=1`) or install the git deny shim (`GIT_ACCESS=0`).
 4. Install Playwright Chromium if `PLAYWRIGHT=1` and not cached.
 5. `exec node /app/dist/server.js`. The server opens `$DATA_DIR/state.db`, runs migrations, marks leftover `running` tasks as `interrupted`, starts the HTTP listener and single-task worker, and handles `SIGTERM`/`SIGINT` by stopping HTTP, aborting the active run, marking it `interrupted`, closing SQLite, and exiting.

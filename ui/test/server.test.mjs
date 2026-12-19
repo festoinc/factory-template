@@ -122,12 +122,12 @@ async function createFixtureServer() {
   writeFile(
     dataDir,
     'agents/alpha.md',
-    '# Alpha Role\n\nDo alpha work.\n\nProject details are available in /var/project.md\n',
+    '# Alpha Role\n\nDo alpha work.\n\nPlease read how to work with tasks here: /var/how_to_work_with_tasks.md\n\nProject details are available in /var/project.md\n',
   );
   writeFile(
     dataDir,
     'agents/beta.md',
-    '# Beta Role\n\nDo beta work.\n\nProject details are available in /var/project.md\n',
+    '# Beta Role\n\nDo beta work.\n\nPlease read how to work with tasks here: /var/how_to_work_with_tasks.md\n\nProject details are available in /var/project.md\n',
   );
   writeFile(dataDir, 'manifest.json', JSON.stringify({ schemaVersion: 1, snapshotHash: 'abc123' }));
   writeFile(
@@ -220,6 +220,10 @@ test('snapshot loader serves sanitized configuration and per-member agents', asy
   assert.equal(alphaAgents.status, 200);
   assert.equal(alphaAgents.json.route, 'alpha');
   assert.match(alphaAgents.json.content, /# Alpha Role/);
+  assert.match(
+    alphaAgents.json.content,
+    /Please read how to work with tasks here: \/var\/how_to_work_with_tasks\.md/,
+  );
   assert.match(alphaAgents.json.content, /Project details are available in \/var\/project\.md/);
   assert.ok(!alphaAgents.json.content.includes('Beta Role'));
 

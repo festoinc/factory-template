@@ -47,6 +47,18 @@ if [[ -n "${PROJECT_FILE:-}" ]]; then
   fi
 fi
 
+if [[ -n "${TASKS_GUIDE_FILE:-}" ]]; then
+  if [[ ! -e "${TASKS_GUIDE_FILE}" ]]; then
+    fail "TASKS_GUIDE_FILE does not exist: ${TASKS_GUIDE_FILE}"
+  fi
+  if [[ ! -f "${TASKS_GUIDE_FILE}" ]]; then
+    fail "TASKS_GUIDE_FILE is not a regular file: ${TASKS_GUIDE_FILE}"
+  fi
+  if [[ ! -r "${TASKS_GUIDE_FILE}" ]] || ! head -c 0 "${TASKS_GUIDE_FILE}" >/dev/null 2>&1; then
+    fail "TASKS_GUIDE_FILE is not readable: ${TASKS_GUIDE_FILE}"
+  fi
+fi
+
 if [[ -n "${INSTRUCTION_FILE:-}" ]]; then
   if [[ ! -f "${INSTRUCTION_FILE}" ]]; then
     fail "INSTRUCTION_FILE does not exist: ${INSTRUCTION_FILE}"
@@ -56,23 +68,36 @@ if [[ -n "${INSTRUCTION_FILE:-}" ]]; then
   log "Staged instruction file into ${AGENTS_PATH}"
 fi
 
-# Append the final pointer line to the staged AGENTS.md (never embed PROJECT.md
-# content). The role file is freshly staged each start, so this is not duplicated.
-if [[ -n "${PROJECT_FILE:-}" ]]; then
-  POINTER_LINE="Project details are available in ${PROJECT_FILE}"
-  if [[ -f "${AGENTS_PATH}" && -s "${AGENTS_PATH}" ]]; then
-    current_last_line="$(tail -n 1 "${AGENTS_PATH}" 2>/dev/null || true)"
-    if [[ "${current_last_line}" != "${POINTER_LINE}" ]]; then
-      if [[ "$(tail -c 1 "${AGENTS_PATH}" | wc -l | tr -d ' ')" == "0" ]]; then
-        printf '\n' >> "${AGENTS_PATH}"
-      fi
-      printf '\n%s\n' "${POINTER_LINE}" >> "${AGENTS_PATH}"
-    fi
-  else
-    printf '%s\n' "${POINTER_LINE}" > "${AGENTS_PATH}"
+append_pointer_line() {
+  local pointer_line="$1"
+  if [[ -f "${AGENTS_PATH}" ]] && grep -Fqx -- "${pointer_line}" "${AGENTS_PATH}" 2>/dev/null; then
+    return 0
   fi
-  chmod 0644 "${AGENTS_PATH}"
+  if [[ -f "${AGENTS_PATH}" && -s "${AGENTS_PATH}" ]]; then
+    if [[ "$(tail -c 1 "${AGENTS_PATH}" | wc -l | tr -d ' ')" == "0" ]]; then
+      printf '\n' >> "${AGENTS_PATH}"
+    fi
+    printf '\n%s\n' "${pointer_line}" >> "${AGENTS_PATH}"
+  else
+    printf '%s\n' "${pointer_line}" > "${AGENTS_PATH}"
+  fi
+}
+
+# Append pointer lines to the staged AGENTS.md (never embed the referenced file
+# contents). Role file is freshly staged each start, so lines are not duplicated.
+# Order: task guide pointer first, project description pointer last.
+if [[ -n "${TASKS_GUIDE_FILE:-}" ]]; then
+  append_pointer_line "Please read how to work with tasks here: ${TASKS_GUIDE_FILE}"
+  log "Appended task guide pointer to ${AGENTS_PATH} (${TASKS_GUIDE_FILE})"
+fi
+
+if [[ -n "${PROJECT_FILE:-}" ]]; then
+  append_pointer_line "Project details are available in ${PROJECT_FILE}"
   log "Appended project description pointer to ${AGENTS_PATH} (${PROJECT_FILE})"
+fi
+
+if [[ -f "${AGENTS_PATH}" ]]; then
+  chmod 0644 "${AGENTS_PATH}"
 fi
 
 # 3. Git setup.

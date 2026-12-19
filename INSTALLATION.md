@@ -34,7 +34,8 @@ See `TECH_DETAILS.md` for architecture and script reference.
   containers and all factory data. Only run it on explicit user request.
 - **Keep the cloned/copied repo directory as the persistent runtime directory.** It
   contains `.factory/`, `members-map.yaml`, generated nginx config, `.env`,
-  `global_config.yaml`, `PROJECT.md`, instruction files, `AGENTS.md`, and `flow.yaml`.
+  `global_config.yaml`, `PROJECT.md`, `how_to_work_with_tasks.md`, instruction files,
+  `AGENTS.md`, and `flow.yaml`.
   Do not delete or move it after install.
 - One factory per Docker host: fixed container names (`factory-nginx`,
   `factory-ui`, `factory-<route>`), network `factory-net`, and port
@@ -351,14 +352,18 @@ For each member confirm in the status JSON:
   container to retry startup, then re-check);
 - `git_access` matches config.
 
-Also confirm project description wiring:
+Also confirm project description and task-guide wiring:
 
 - every member container has `PROJECT.md` mounted read-only at `/var/project.md`
   (same content as host `PROJECT.md`) and env `PROJECT_FILE=/var/project.md`;
+- every member container has `how_to_work_with_tasks.md` mounted read-only at
+  `/var/how_to_work_with_tasks.md` (same content as host) and env
+  `TASKS_GUIDE_FILE=/var/how_to_work_with_tasks.md`;
 - every member's staged `/data/pi-agent/AGENTS.md` has its role instructions followed
-  by a blank line and the final line
-  `Project details are available in /var/project.md`; `PROJECT.md` content is not
-  embedded in `AGENTS.md`.
+  by a blank line and `Please read how to work with tasks here:
+  /var/how_to_work_with_tasks.md`, then a blank line and the final line
+  `Project details are available in /var/project.md`; neither referenced file's
+  content is embedded in `AGENTS.md`.
 
 If anything is wrong: inspect logs (never print secrets), explain the issue to the
 user, agree on the fix, rerun `./install.sh` (and restart if needed), and re-verify.
@@ -378,8 +383,9 @@ correct before moving to manager setup.
 ## Step 10 — Discuss task tracking and create manager `AGENTS.md`
 
 The manager is a Pi session started from the runtime repo root; Pi auto-loads
-`AGENTS.md` there, reads `PROJECT.md` as canonical project description/rules, and
-follows `flow.yaml` as the project workflow.
+`AGENTS.md` there, reads `PROJECT.md` as canonical project description/rules, reads
+`how_to_work_with_tasks.md` for the shared task/result contract, and follows
+`flow.yaml` as the project workflow.
 
 **Discuss with the user first — ask which task tracker to use and how:** e.g. GitHub
 Issues via `gh` (repo, labels, optional project board) or another tracker. Ask for
@@ -403,14 +409,19 @@ before finalizing:
 - Remove the template header comment and every `CUSTOMIZE` marker/placeholder; keep
   the stable runtime/REST/safety sections. Do not put secrets in `AGENTS.md` or
   `flow.yaml`. Ensure the **very last line** of `AGENTS.md` is exactly
-  `Project details are available in PROJECT.md` with no content after it.
+  `Project details are available in PROJECT.md` with no content after it, and that
+  the line `Please read how to work with tasks here: how_to_work_with_tasks.md`
+  appears before it.
 
 Validate before handoff:
 
 - no `CUSTOMIZE`/`[CUSTOMIZE` placeholders remain in `AGENTS.md` or `PROJECT.md`;
-- `PROJECT.md` exists at runtime repo root and is non-empty;
-- `AGENTS.md` ends with the exact final line
-  `Project details are available in PROJECT.md` (no trailing content after it);
+- `PROJECT.md` and `how_to_work_with_tasks.md` exist at runtime repo root
+  (`PROJECT.md` non-empty);
+- `AGENTS.md` contains the line
+  `Please read how to work with tasks here: how_to_work_with_tasks.md` and ends with
+  the exact final line `Project details are available in PROJECT.md` (no trailing
+  content after it);
 - every stage in `flow.yaml` has a valid `owner`; every `owner: member` route exists
   in `members-map.yaml`; no `owner: human` stage has a `member`;
 - `PROJECT.md`, `AGENTS.md`, and `flow.yaml` are all at the runtime repo root.

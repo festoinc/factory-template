@@ -24,6 +24,8 @@ const FLOW_STAGE_FIELDS = [
 
 export const MEMBER_PROJECT_FILE = '/var/project.md';
 export const MEMBER_AGENT_POINTER_LINE = `Project details are available in ${MEMBER_PROJECT_FILE}`;
+export const MEMBER_TASKS_GUIDE_FILE = '/var/how_to_work_with_tasks.md';
+export const MEMBER_TASKS_POINTER_LINE = `Please read how to work with tasks here: ${MEMBER_TASKS_GUIDE_FILE}`;
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -140,19 +142,17 @@ export function loadFlowDefinition(repoRoot) {
 
 export function buildEffectiveAgentMd(roleContent) {
   const role = typeof roleContent === 'string' ? roleContent : '';
-  if (role.length === 0) {
-    return `${MEMBER_AGENT_POINTER_LINE}\n`;
+  const pointerLines = new Set([MEMBER_TASKS_POINTER_LINE, MEMBER_AGENT_POINTER_LINE]);
+  const filtered = role
+    .split(/\r?\n/)
+    .filter((line) => !pointerLines.has(line))
+    .join('\n');
+  const pointerBlock = `${MEMBER_TASKS_POINTER_LINE}\n\n${MEMBER_AGENT_POINTER_LINE}\n`;
+  if (filtered.trim().length === 0) {
+    return pointerBlock;
   }
-  const lines = role.split('\n');
-  let lastLine = lines[lines.length - 1];
-  if (role.endsWith('\n') && lines.length > 1) {
-    lastLine = lines[lines.length - 2];
-  }
-  if (lastLine === MEMBER_AGENT_POINTER_LINE) {
-    return role;
-  }
-  const base = role.endsWith('\n') ? role : `${role}\n`;
-  return `${base}\n${MEMBER_AGENT_POINTER_LINE}\n`;
+  const base = filtered.endsWith('\n') ? filtered : `${filtered}\n`;
+  return `${base}\n${pointerBlock}`;
 }
 
 export function computeSnapshotHash(files) {

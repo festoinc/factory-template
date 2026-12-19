@@ -7,7 +7,7 @@ Factory. For first-time setup, follow [INSTALLATION.md](INSTALLATION.md).
 
 ```text
 Manager Pi session (runtime repo root)
-  ├─ reads AGENTS.md, PROJECT.md, flow.yaml, members-map.yaml
+  ├─ reads AGENTS.md, PROJECT.md, how_to_work_with_tasks.md, flow.yaml, members-map.yaml
   ├─ prepares handoffs in .factory/members/<route>/workspace
   ├─ tracks tasks via gh / configured tracker
   └─ HTTP + Bearer token → http://127.0.0.1:9000/v1/<route>/...
@@ -31,6 +31,7 @@ docker/team-member/   Team-member image: Pi + SQLite + REST API
 ui/                   Read-only dashboard: React/Vite frontend + Node backend
 tools/install/        Installer implementation (Node 24, YAML parsing, snapshots)
 templates/            PROJECT.md, flow.yaml, manager AGENTS.md templates
+how_to_work_with_tasks.md  Shared task/result contract (report_result, task statuses, API)
 phases/               Design specs / decision history per phase
 install.sh            Build, reconcile, and health-check the factory
 stop.sh               Gracefully stop managed containers (preserve data)
@@ -60,9 +61,16 @@ INSTALLATION.md       Step-by-step first-time install instructions for an AI age
   - `POST /api/v1/session/reset`
   - Task statuses: `queued | running | done | failed | cancelled | interrupted`
 - Each member gets its own instruction file staged as `/data/pi-agent/AGENTS.md` with
-  a pointer to the project description:
-  `Project details are available in /var/project.md`.
+  pointers to the task guide and project description, in this order:
+  1. `Please read how to work with tasks here: /var/how_to_work_with_tasks.md`
+  2. `Project details are available in /var/project.md`
 - `PROJECT.md` is mounted read-only at `/var/project.md` (`PROJECT_FILE`).
+- `how_to_work_with_tasks.md` is mounted read-only at `/var/how_to_work_with_tasks.md`
+  (`TASKS_GUIDE_FILE`); it documents the `report_result` tool, task status lifecycle,
+  SQLite result/final_text fields, and reading task results via the API.
+- Task `result` (JSON from `report_result`) and `final_text` (last assistant message)
+  are stored in each member's SQLite `tasks` table and returned by the task API
+  (`/api/v1/tasks/:id`, `/wait`, list).
 - Optional per member: `PLAYWRIGHT=1` installs Chromium into `/data/playwright` on
   first start; `GIT_ACCESS=1` configures SSH/repo access, otherwise git is denied by
   a PATH shim. Full env/API reference: `docker/team-member/README.md`.
@@ -80,6 +88,10 @@ Validation runs before any Docker changes:
   rejected), no secrets. It is mounted read-only into every member at
   `/var/project.md` and changes to it recreate all member containers while
   preserving workspace and `/data`.
+- `how_to_work_with_tasks.md` shipped at repo root is mandatory: regular, non-empty;
+  mounted read-only into every member at `/var/how_to_work_with_tasks.md` with env
+  `TASKS_GUIDE_FILE=/var/how_to_work_with_tasks.md`. Its content participates in the
+  member spec hash.
 - `global_config.yaml` requires global `provider` and at least one member. Member
   keys are route names matching `^[a-z0-9][a-z0-9-]*$`; `nginx` is reserved.
   Supported member keys: `model`, `instruction_file`, `playwright`, `git_access`,
@@ -93,9 +105,9 @@ Reconciliation is idempotent:
 - `.factory/members/<route>/{workspace,data}` are created if missing and preserved.
 - Containers are labeled `factory.managed=true`; members have `factory.role=member`
   and `factory.route=<route>`; UI `factory.role=ui`; nginx `factory.role=nginx`.
-  Config/image/`PROJECT.md`/instruction hashes determine whether a container is kept,
-  started, or recreated. Removed members have stale containers removed while their
-  data dirs are kept.
+  Config/image/`PROJECT.md`/`how_to_work_with_tasks.md`/instruction hashes determine
+  whether a container is kept, started, or recreated. Removed members have stale
+  containers removed while their data dirs are kept.
 - A sanitized UI snapshot is written under `.factory/ui/` (flow, `PROJECT.md`,
   sanitized member settings without git keys, per-member effective `AGENTS.md`).
 - `members-map.yaml` and `.factory/nginx/members.conf` are written atomically.
@@ -129,7 +141,8 @@ Reconciliation is idempotent:
     settings, provider, and rendered `PROJECT.md`. No agent markdown here.
   - **Members** (`/members`): all members with health (`healthy`/`degraded`/
     `unreachable`), busy/idle, current task status/message/start, queue counts,
-    flags, last updated; each card can load only that member's effective `AGENTS.md`.
+    flags, last updated; each card can load only that member's effective `AGENTS.md`
+    (role instructions plus both pointer lines).
 - Backend endpoints (read-only): `GET /health`, `GET /api/ui/config`,
   `GET /api/ui/status`, `GET /api/ui/members/:route/agents`.
 - Status poller: immediate poll at startup (with retry while nginx starts), then every
@@ -148,9 +161,13 @@ Reconciliation is idempotent:
 ### Manager and templates
 
 - Manager is a Pi session started in the runtime repo root; Pi auto-loads `AGENTS.md`.
+- `how_to_work_with_tasks.md`: shared guide (shipped at repo root) explaining
+  `report_result({outcome, summary, artifacts?})`, status lifecycle, SQLite fields,
+  and API result fields; referenced from both member and manager `AGENTS.md`.
 - `templates/manager-AGENTS.md`: manager instructions (delegation API, workspace
   handoff, flow execution, human-owned stages, task tracking via `gh`/configured
-  tracker, safety). Ends with `Project details are available in PROJECT.md`.
+  tracker, safety). Ends with the task-guide pointer line followed by
+  `Project details are available in PROJECT.md`.
 - `templates/flow.yaml`: workflow template. Every stage requires `owner: member`
   (with `member: <route>`) or `owner: human` (no `member`); `gate: human` is an
   approval checkpoint, separate from ownership.
