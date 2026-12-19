@@ -1,7 +1,7 @@
 # First Installation — Instructions for the AI Agent
 
 You are installing the Local Agent Factory for the first time on this machine.
-Follow these steps in order. See `README.md` for script details.
+Follow these steps in order. See `TECH_DETAILS.md` for architecture and script details.
 
 ## Safety rules (read first)
 
