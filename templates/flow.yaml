@@ -1,5 +1,6 @@
 # flow.yaml — TEMPLATE
-# Copy to the runtime repo root as `flow.yaml` and customize for this project.
+# Copy to the project root as `flow.yaml` and customize for this project. After
+# installation it moves to `.factory/flow.yaml`.
 # The manager follows these stages as workflow guidance; remove stages you do not need.
 #
 # Stage ownership (required on every stage):

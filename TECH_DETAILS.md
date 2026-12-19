@@ -6,10 +6,20 @@ Factory. For first-time setup, follow [INSTALLATION.md](INSTALLATION.md).
 ## Architecture at a glance
 
 ```text
-Manager Pi session (runtime repo root)
-  ├─ reads AGENTS.md, PROJECT.md, how_to_work_with_tasks.md, flow.yaml, members-map.yaml
+Project root (regular non-git folder after install)
+  ├─ AGENTS.md                 # manager instructions (project root)
+  └─ .factory/                 # factory home: all factory files + state
+      ├─ install.sh, stop.sh, delete.sh, tools/, docker/, ui/, templates/, docs...
+      ├─ .env, global_config.yaml, PROJECT.md, flow.yaml,
+      │  how_to_work_with_tasks.md, instruction files
+      ├─ members-map.yaml
+      └─ members/<route>/workspace, members/<route>/data
+              │
+Manager Pi session (cwd = project root)
+  ├─ reads AGENTS.md, .factory/PROJECT.md, .factory/how_to_work_with_tasks.md,
+  │  .factory/flow.yaml, .factory/members-map.yaml
   ├─ prepares handoffs in .factory/members/<route>/workspace
-  ├─ tracks tasks via gh / configured tracker
+  ├─ tracks tasks via gh / configured external tracker/chat
   └─ HTTP + Bearer token → http://127.0.0.1:9000/v1/<route>/...
                                       │
                             factory-nginx (loopback 9000)
@@ -24,22 +34,48 @@ factory-<route> (one container per member)
 All containers share the `factory-net` Docker network. Only nginx publishes a host
 port (`127.0.0.1:9000`); members and UI are reachable only through the gateway.
 
-## Repository layout
+## Layout
+
+### Source / template checkout (the GitHub repo)
 
 ```text
 docker/team-member/   Team-member image: Pi + SQLite + REST API
 ui/                   Read-only dashboard: React/Vite frontend + Node backend
 tools/install/        Installer implementation (Node 24, YAML parsing, snapshots)
 templates/            PROJECT.md, flow.yaml, manager AGENTS.md templates
-how_to_work_with_tasks.md  Shared task/result contract (report_result, task statuses, API)
+how_to_work_with_tasks.md  Shared task/result contract (report_result, statuses, API)
 phases/               Design specs / decision history per phase
-install.sh            Build, reconcile, and health-check the factory
+install.sh            Bootstrap + build/reconcile/health-check the factory
 stop.sh               Gracefully stop managed containers (preserve data)
-delete.sh             Tear down containers/network and delete factory data
+delete.sh             Tear down containers/network and delete runtime state
 .env.example          Shared secrets template
 global_config.example.yaml  Member roster template
 INSTALLATION.md       Step-by-step first-time install instructions for an AI agent
 ```
+
+### Installed project layout (after first `./install.sh`)
+
+On first run from a fresh checkout, `install.sh` moves all repository files and setup
+inputs into `.factory/`, removes the clone's `.git/`, creates `.factory/.factory-home`,
+and re-executes `.factory/install.sh`. The project root then contains only:
+
+```text
+<project-root>/
+  AGENTS.md            # manager instructions (created in installation Step 10)
+  .factory/            # factory home: everything factory-related
+    install.sh stop.sh delete.sh tools/ docker/ ui/ templates/ phases/ docs...
+    .env global_config.yaml PROJECT.md flow.yaml how_to_work_with_tasks.md
+    <instruction files, e.g. roles/*.md>
+    members-map.yaml   # generated
+    nginx/members.conf # generated
+    ui-data/           # sanitized UI snapshot (generated)
+    members/<route>/workspace + members/<route>/data
+```
+
+Product/project files live in the project root after install. Factory files under
+`.factory/` are infrastructure. The project root has no `.git` after install; it is a
+regular non-git project folder. Subsequent installs/reruns run `.factory/install.sh`
+from the project root.
 
 ## Components
 
@@ -60,17 +96,15 @@ INSTALLATION.md       Step-by-step first-time install instructions for an AI age
     `GET /api/v1/tasks/:id/wait`, `POST /api/v1/tasks/:id/cancel`
   - `POST /api/v1/session/reset`
   - Task statuses: `queued | running | done | failed | cancelled | interrupted`
+  - `result` (JSON from `report_result`), `final_text` (last assistant message), and
+    `error` are stored in SQLite and returned by the task API.
 - Each member gets its own instruction file staged as `/data/pi-agent/AGENTS.md` with
   pointers to the task guide and project description, in this order:
   1. `Please read how to work with tasks here: /var/how_to_work_with_tasks.md`
   2. `Project details are available in /var/project.md`
-- `PROJECT.md` is mounted read-only at `/var/project.md` (`PROJECT_FILE`).
-- `how_to_work_with_tasks.md` is mounted read-only at `/var/how_to_work_with_tasks.md`
-  (`TASKS_GUIDE_FILE`); it documents the `report_result` tool, task status lifecycle,
-  SQLite result/final_text fields, and reading task results via the API.
-- Task `result` (JSON from `report_result`) and `final_text` (last assistant message)
-  are stored in each member's SQLite `tasks` table and returned by the task API
-  (`/api/v1/tasks/:id`, `/wait`, list).
+- `.factory/PROJECT.md` is mounted read-only at `/var/project.md` (`PROJECT_FILE`);
+  `.factory/how_to_work_with_tasks.md` is mounted read-only at
+  `/var/how_to_work_with_tasks.md` (`TASKS_GUIDE_FILE`).
 - Optional per member: `PLAYWRIGHT=1` installs Chromium into `/data/playwright` on
   first start; `GIT_ACCESS=1` configures SSH/repo access, otherwise git is denied by
   a PATH shim. Full env/API reference: `docker/team-member/README.md`.
@@ -79,25 +113,27 @@ INSTALLATION.md       Step-by-step first-time install instructions for an AI age
 
 Requirements: Docker daemon reachable, Node.js >= 20, npm.
 
-`install.sh` validates inputs, builds images locally (`team-member:local` from
-`docker/team-member`, `factory-ui:local` from `ui/`), and reconciles containers.
-Validation runs before any Docker changes:
+On a fresh source checkout, `install.sh` checks prerequisites, moves everything
+except `.git/`, `.factory/`, and `AGENTS.md` into `.factory/`, removes `.git/`, and
+re-executes `.factory/install.sh`. From then on it runs from the factory home
+(`.factory`) with relative files resolving against `.factory/`.
 
-- `.env` must define non-empty `PROVIDER_API_KEY` and `MEMBER_API_TOKEN`.
-- `PROJECT.md` at repo root is mandatory: regular, non-empty (whitespace-only
-  rejected), no secrets. It is mounted read-only into every member at
-  `/var/project.md` and changes to it recreate all member containers while
-  preserving workspace and `/data`.
-- `how_to_work_with_tasks.md` shipped at repo root is mandatory: regular, non-empty;
-  mounted read-only into every member at `/var/how_to_work_with_tasks.md` with env
-  `TASKS_GUIDE_FILE=/var/how_to_work_with_tasks.md`. Its content participates in the
-  member spec hash.
-- `global_config.yaml` requires global `provider` and at least one member. Member
-  keys are route names matching `^[a-z0-9][a-z0-9-]*$`; `nginx` is reserved.
+Validation runs before Docker changes:
+
+- `.factory/.env` must define non-empty `PROVIDER_API_KEY` and `MEMBER_API_TOKEN`.
+- `.factory/PROJECT.md` is mandatory: regular, non-empty (whitespace-only rejected),
+  no secrets. Mounted read-only into every member at `/var/project.md`; changes recreate
+  all member containers while preserving workspace and `/data`.
+- `.factory/how_to_work_with_tasks.md` is mandatory (shipped file): regular,
+  non-empty; mounted read-only at `/var/how_to_work_with_tasks.md` with env
+  `TASKS_GUIDE_FILE=/var/how_to_work_with_tasks.md`; content participates in the member
+  spec hash.
+- `.factory/global_config.yaml` requires global `provider` and at least one member.
+  Member keys are route names matching `^[a-z0-9][a-z0-9-]*$`; `nginx` is reserved.
   Supported member keys: `model`, `instruction_file`, `playwright`, `git_access`,
   `git_repo`, `git_ssh_key`, `git_ssh_key_file`. Unknown/extra keys are rejected.
-  Relative paths resolve against the repo root; instruction/key files must be regular
-  files.
+  Relative paths resolve against the factory home (`.factory/`); instruction/key files
+  must be regular files.
 
 Reconciliation is idempotent:
 
@@ -108,9 +144,9 @@ Reconciliation is idempotent:
   Config/image/`PROJECT.md`/`how_to_work_with_tasks.md`/instruction hashes determine
   whether a container is kept, started, or recreated. Removed members have stale
   containers removed while their data dirs are kept.
-- A sanitized UI snapshot is written under `.factory/ui/` (flow, `PROJECT.md`,
+- A sanitized UI snapshot is written under `.factory/ui-data/` (flow, `PROJECT.md`,
   sanitized member settings without git keys, per-member effective `AGENTS.md`).
-- `members-map.yaml` and `.factory/nginx/members.conf` are written atomically.
+- `.factory/members-map.yaml` and `.factory/nginx/members.conf` are written atomically.
 - `factory-ui` is started before nginx reload so Docker DNS resolves it.
 - Install verifies Docker health, `/health` and authenticated `/status` through nginx
   for every member, and UI reachability (`/` and `/api/ui/config`). Never prints
@@ -133,7 +169,7 @@ Reconciliation is idempotent:
 - React + Vite + Tailwind CSS + shadcn-style UI components; Node 24 ESM backend
   serving the built SPA and read-only JSON API.
 - Container `factory-ui` (`factory-ui:local`) on `factory-net`, no host port, mount
-  `.factory/ui:/ui-data:ro`, env `MEMBER_API_TOKEN` (backend-only),
+  `.factory/ui-data:/ui-data:ro`, env `MEMBER_API_TOKEN` (backend-only),
   `GATEWAY_URL=http://factory-nginx`, `UI_DATA_DIR=/ui-data`.
 - Pages:
   - **Flow** (`/`): vertical outline of `flow.yaml` stages with owners
@@ -150,55 +186,60 @@ Reconciliation is idempotent:
   Calls members through nginx with `Authorization: Bearer $MEMBER_API_TOKEN` and a
   5s timeout; caches results. Browser polls `/api/ui/status` every 60s plus manual
   refresh.
-- Static UI data is a deployment snapshot: editing `flow.yaml`, `PROJECT.md`,
-  `global_config.yaml`, or role instructions does **not** update the UI live; rerun
-  `./install.sh` to regenerate `.factory/ui` and recreate `factory-ui` if its snapshot
-  or image changed. Member statuses remain live via polling.
+- Static UI data is a deployment snapshot: editing `.factory/flow.yaml`,
+  `.factory/PROJECT.md`, `.factory/global_config.yaml`, or role instructions does
+  **not** update the UI live; rerun `.factory/install.sh` to regenerate
+  `.factory/ui-data` and recreate `factory-ui` if its snapshot or image changed.
+  Member statuses remain live via polling.
 - No auth/login; UI is exposed only through nginx on loopback. No mutation endpoints;
   the UI is view-only. No `.env`, provider key, `MEMBER_API_TOKEN`, or git keys are
   mounted into the snapshot or returned to the browser.
 
 ### Manager and templates
 
-- Manager is a Pi session started in the runtime repo root; Pi auto-loads `AGENTS.md`.
-- `how_to_work_with_tasks.md`: shared guide (shipped at repo root) explaining
+- Manager is a Pi session started from the **project root** (where `AGENTS.md` lives);
+  Pi auto-loads `AGENTS.md`.
+- `.factory/how_to_work_with_tasks.md`: shared guide explaining
   `report_result({outcome, summary, artifacts?})`, status lifecycle, SQLite fields,
   and API result fields; referenced from both member and manager `AGENTS.md`.
 - `templates/manager-AGENTS.md`: manager instructions (delegation API, workspace
-  handoff, flow execution, human-owned stages, task tracking via `gh`/configured
-  tracker, safety). Ends with the task-guide pointer line followed by
-  `Project details are available in PROJECT.md`.
+  handoff, flow execution, human-owned stages, task tracking/external communication,
+  safety). Paths reference the factory home `.factory/`; ends with
+  `Please read how to work with tasks here: .factory/how_to_work_with_tasks.md`
+  followed by final line `Project details are available in .factory/PROJECT.md`.
 - `templates/flow.yaml`: workflow template. Every stage requires `owner: member`
   (with `member: <route>`) or `owner: human` (no `member`); `gate: human` is an
   approval checkpoint, separate from ownership.
-- `templates/PROJECT.md`: mandatory project-wide description/rules copied to runtime
-  root `PROJECT.md`. Member-specific duties stay in role instruction files; workflow
-  stays in `flow.yaml`; secrets stay in `.env`.
-- `members-map.yaml` (generated): gateway base URL, `auth_env`, member route →
-  docker name/base path/instruction file/model/playwright metadata.
+- `templates/PROJECT.md`: mandatory project-wide description/rules copied to
+  `PROJECT.md` before install (moves to `.factory/PROJECT.md` after install).
+  Member-specific duties stay in role instruction files; workflow stays in
+  `.factory/flow.yaml`; secrets stay in `.factory/.env`.
+- `.factory/members-map.yaml` (generated): gateway base URL, `auth_env`, member route
+  → docker name/base path/instruction file/model/playwright metadata.
 
 ## Stop
 
-Run from the repo root:
+Run from the project root:
 
 ```bash
-./stop.sh
+.factory/stop.sh
 ```
 
 Stops all managed containers gracefully (`docker stop --time 30`): nginx first, then
 UI and members. It only stops containers; it never removes containers, images,
-volumes, `factory-net`, `.factory/` (including the UI snapshot), `members-map.yaml`,
-`.env`, `global_config.yaml`, `PROJECT.md`, or instruction files. Unrelated
-containers are untouched. Idempotent; continues on failures and exits non-zero if any
-stop fails; fails clearly if Docker is unavailable. Re-running `./install.sh` after
-stop starts the existing containers and preserves workspace/`/data`.
+volumes, `factory-net`, state under `.factory/` (members, nginx config, `ui-data`,
+`members-map.yaml`), inputs/config/source under `.factory/`, or root `AGENTS.md`.
+Unrelated containers are untouched. Idempotent; continues on failures and exits
+non-zero if any stop fails; fails clearly if Docker is unavailable. Re-running
+`.factory/install.sh` after stop starts the existing containers and preserves
+workspace/`/data`.
 
 ## Delete
 
-Run from the repo root to completely tear down the factory:
+Run from the project root to tear down containers and factory runtime state:
 
 ```bash
-./delete.sh
+.factory/delete.sh
 ```
 
 Requires Docker reachable; if not, fails non-zero without deleting files. Stops
@@ -206,15 +247,25 @@ managed containers gracefully (nginx first, then UI and members), then removes e
 container labeled `factory.managed=true` with `docker rm -f -v` (including anonymous
 volumes). If any managed container cannot be removed, aborts before deleting data and
 exits non-zero. Removes `factory-net` when present (fails if in use by unrelated
-containers; never removes unrelated containers). Deletes only `.factory/` and
-`members-map.yaml` under the repo root — including member workspaces/`/data` and the
-`.factory/ui` snapshot. Preserves `.env`, `global_config.yaml`,
-`PROJECT.md`, instruction/role files, the rest of the repo, `team-member:local`,
-`factory-ui:local`, `nginx:1.27-alpine`, and all unrelated Docker resources. Never
-runs `docker system prune`. Non-interactive and idempotent; exits 0 when already
-clean. Re-running `./install.sh` afterwards creates a fresh factory.
+containers; never removes unrelated containers). Deletes only the runtime state
+inside `.factory/`:
+
+- `.factory/members/` (member workspaces, SQLite/Pi sessions, keys, Playwright cache)
+- `.factory/nginx/` (generated config)
+- `.factory/ui-data/` (UI snapshot)
+- `.factory/members-map.yaml`
+
+Preserves factory source/docs/config/inputs under `.factory/` (`.env`,
+`global_config.yaml`, `PROJECT.md`, `flow.yaml`, instruction/role files,
+`how_to_work_with_tasks.md`, scripts, tools, images source), project root `AGENTS.md`,
+container images (`team-member:local`, `factory-ui:local`, `nginx:1.27-alpine`), and
+all unrelated Docker resources. Never runs `docker system prune`. Non-interactive and
+idempotent; exits 0 when already clean. Re-running `.factory/install.sh` afterwards
+creates fresh runtime state and containers.
 
 ## Tests
+
+From the source checkout:
 
 ```bash
 # Team-member image/smoke tests
@@ -230,8 +281,11 @@ docker build -t team-member:local docker/team-member
 docker build -t factory-ui:local ui
 ```
 
-End-to-end install/update/stop/delete verification requires Docker and uses temporary
-inputs (`.env`, `global_config.yaml`, `PROJECT.md`, role files) that are not committed.
+After installation, source lives under `.factory/` (e.g.
+`.factory/docker/team-member`, `.factory/ui`). End-to-end install/update/stop/delete
+verification requires Docker and uses temporary inputs (`.env`,
+`global_config.yaml`, `PROJECT.md`, `flow.yaml`, role files) in a disposable copy of
+the repo.
 
 ## Design history
 

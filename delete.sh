@@ -2,7 +2,9 @@
 set -uo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-FACTORY_DIR="${ROOT_DIR}/.factory"
+MEMBERS_DIR="${ROOT_DIR}/members"
+NGINX_DIR="${ROOT_DIR}/nginx"
+UI_DATA_DIR="${ROOT_DIR}/ui-data"
 MEMBERS_MAP="${ROOT_DIR}/members-map.yaml"
 NETWORK="factory-net"
 
@@ -15,7 +17,7 @@ err() {
 }
 
 if [[ -z "${ROOT_DIR}" || "${ROOT_DIR}" == "/" ]]; then
-  err "Refusing to run: invalid repository root."
+  err "Refusing to run: invalid factory home."
   exit 1
 fi
 
@@ -148,7 +150,7 @@ done <<< "$MANAGED_IDS"
 if [[ "$REMOVE_LIST_FAILED" -gt 0 || "$REMOVE_FAILED_COUNT" -gt 0 ]]; then
   err "One or more managed containers could not be removed; aborting before deleting data."
   err "Summary: stopped=${STOPPED_COUNT} already_stopped=${ALREADY_STOPPED_COUNT} stop_failed=${STOP_FAILED_COUNT} removed=${REMOVED_COUNT} remove_failed=${REMOVE_FAILED_COUNT}"
-  err "Preserved: ${FACTORY_DIR} and ${MEMBERS_MAP} (not deleted); .env, global_config.yaml, and all Docker images were left untouched."
+  err "Preserved: factory files under ${ROOT_DIR}, project AGENTS.md, .env, global_config.yaml, instruction files, and all Docker images were left untouched."
   exit 1
 fi
 
@@ -168,7 +170,7 @@ else
   NETWORK_FAILED=1
 fi
 
-# Delete only the two factory runtime paths under the repository root.
+# Delete only the factory runtime state under the factory home (.factory).
 delete_path() {
   local path="$1"
   if [[ -e "$path" || -L "$path" ]]; then
@@ -184,7 +186,9 @@ delete_path() {
   fi
 }
 
-delete_path "$FACTORY_DIR"
+delete_path "$MEMBERS_DIR"
+delete_path "$NGINX_DIR"
+delete_path "$UI_DATA_DIR"
 delete_path "$MEMBERS_MAP"
 
 log "Summary:"
@@ -196,7 +200,7 @@ if [[ "${#DELETED_PATHS[@]}" -gt 0 ]]; then
 else
   log "  Deleted paths: none"
 fi
-log "  Preserved inputs: .env, global_config.yaml, instruction/role files, rest of repo"
+log "  Preserved inputs/source: factory files/config/instructions under ${ROOT_DIR}, project root AGENTS.md, and Docker images"
 log "  Preserved images: team-member:local, factory-ui:local, nginx:1.27-alpine (and unrelated Docker resources)"
 
 FAILURES=0

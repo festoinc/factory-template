@@ -360,8 +360,8 @@ export function loadAndValidateInputs(repoRoot) {
     if (gitKeyFileAbs !== undefined) envMap.GIT_SSH_KEY_FILE = '/var/git-ssh-key';
 
     const name = `factory-${route}`;
-    const workspaceDir = path.join(repoRoot, '.factory', 'members', route, 'workspace');
-    const dataDir = path.join(repoRoot, '.factory', 'members', route, 'data');
+    const workspaceDir = path.join(repoRoot, 'members', route, 'workspace');
+    const dataDir = path.join(repoRoot, 'members', route, 'data');
 
     const mounts = [
       { type: 'bind', source: workspaceDir, target: '/workspace', mode: 'rw' },

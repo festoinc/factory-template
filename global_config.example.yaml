@@ -1,4 +1,6 @@
-# Copy to global_config.yaml and edit. Relative paths resolve against the repo root.
+# Copy to the project root as global_config.yaml and edit. After installation it
+# moves to .factory/global_config.yaml; relative paths resolve against the factory
+# home (project root before install, .factory/ after install).
 # Unknown/extra keys are rejected so typos fail fast.
 
 # Required global Pi provider id, passed to every member as PROVIDER.

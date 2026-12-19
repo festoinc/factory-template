@@ -415,7 +415,7 @@ function printSuccess(inputs, imageId, membersMapPath) {
   log(`Members map: ${membersMapPath}`);
   log(`Nginx container: ${NGINX_CONTAINER} (${NGINX_IMAGE}, bound to ${NGINX_PORT_BIND})`);
   log(`UI: ${GATEWAY_URL}/ (Flow and Members pages, read-only; container ${UI_CONTAINER}, image ${UI_IMAGE})`);
-  log(`UI snapshot: ${path.join(inputs.repoRoot, '.factory', 'ui')} (mounted read-only at ${UI_DATA_DIR}; rerun install.sh to refresh)`);
+  log(`UI snapshot: ${path.join(inputs.repoRoot, 'ui-data')} (mounted read-only at ${UI_DATA_DIR}; rerun .factory/install.sh from the project root to refresh)`);
   log('Routes:');
   for (const member of inputs.members) {
     log(`  ${member.route} -> ${GATEWAY_URL}/v1/${member.route}/ -> ${member.name}`);
@@ -426,7 +426,7 @@ function printSuccess(inputs, imageId, membersMapPath) {
 async function main() {
   const repoRoot = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
   const membersMapPath = path.join(repoRoot, 'members-map.yaml');
-  const nginxConfigPath = path.join(repoRoot, '.factory', 'nginx', 'members.conf');
+  const nginxConfigPath = path.join(repoRoot, 'nginx', 'members.conf');
   const dockerHealthTimeoutMs = timeoutFromEnv(
     'FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS',
     300000,

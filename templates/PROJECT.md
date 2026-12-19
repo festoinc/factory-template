@@ -1,14 +1,16 @@
 <!--
 TEMPLATE — PROJECT.md
 
-Copy this file to the runtime repo root as `PROJECT.md`, fill in every section
+Copy this file to the project root as `PROJECT.md`, fill in every section
 from the user/project information, and remove all template comments, instructions,
-and placeholder markers before running `./install.sh`.
+and placeholder markers before running `./install.sh`. After installation, factory
+files (including this file) move into `.factory/`.
 
 `PROJECT.md` is the single source of truth for project-wide description and rules.
 Every team member reads it at `/var/project.md` (read-only), and the manager reads
-it at the runtime repo root as `PROJECT.md`. Both are told by the final line of
-their `AGENTS.md` that project details are available there.
+it at `.factory/PROJECT.md` after installation (project root before installation).
+Both are told by the final line of their `AGENTS.md` that project details are
+available there.
 
 Rules:
 - `PROJECT.md` is mandatory for an installed factory and must be non-empty.

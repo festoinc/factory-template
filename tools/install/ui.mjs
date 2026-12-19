@@ -238,7 +238,7 @@ function pruneSnapshotDir(dir, targetDir, desired, relativeBase = '') {
 }
 
 export function writeUiSnapshot(repoRoot, snapshot) {
-  const targetDir = path.join(repoRoot, '.factory', 'ui');
+  const targetDir = path.join(repoRoot, 'ui-data');
   try {
     fs.mkdirSync(targetDir, { recursive: true });
     const desired = new Map();

@@ -10,6 +10,16 @@ the decision back, and get confirmation before continuing.
 
 See `TECH_DETAILS.md` for architecture and script reference.
 
+## Runtime layout and install finalization
+
+Before installation, the project directory is the factory source checkout plus the
+setup inputs created below. On the first `./install.sh` run, **all factory files and
+inputs are moved into the hidden `.factory/` directory**, the factory clone's `.git/`
+is removed, and the project root becomes a regular non-git project folder. After
+installation the project root contains only the manager `AGENTS.md` (created in
+Step 10) and the hidden `.factory/` factory home. Product/project files should be
+created in the project root after installation — never inside `.factory/`.
+
 ## Interaction contract (read first)
 
 - **Every step is a conversation.** For each step's **Discuss with the user** bullets:
@@ -35,26 +45,30 @@ See `TECH_DETAILS.md` for architecture and script reference.
   `MEMBER_API_TOKEN`, or git private keys. Do not ask the user to paste API keys into
   chat — ask them to fill `.env` themselves (or confirm it is filled). If asked to
   generate `MEMBER_API_TOKEN`, write it without displaying it in output.
-- **Never commit `.env`** (it is gitignored).
-- **Do not run `./delete.sh`** during installation. It permanently deletes managed
-  containers and all factory data. Only run it on explicit user request.
-- **Keep the cloned/copied repo directory as the persistent runtime directory.** It
-  contains `.factory/`, `members-map.yaml`, generated nginx config, `.env`,
-  `global_config.yaml`, `PROJECT.md`, `how_to_work_with_tasks.md`, instruction files,
-  `AGENTS.md`, and `flow.yaml`.
-  Do not delete or move it after install.
+- **Never commit `.env`** (it is gitignored during setup).
+- **Do not run `.factory/delete.sh`** (or `./delete.sh` before install) during
+  installation. It permanently deletes managed containers and all factory runtime
+  data. Only run it on explicit user request.
+- **Keep the project directory (with `.factory/` and `AGENTS.md`) as the persistent
+  runtime.** The first `./install.sh` relocates factory files/inputs into `.factory/`
+  and removes the factory clone's `.git`; after install `.factory/` holds the factory
+  source/docs/config/state and the project root holds only `AGENTS.md` + `.factory/`.
+  Do not delete or move the project directory or `.factory/` after install.
+- **Do not create product files in the project root before the first install** — they
+  would be moved into `.factory/`. Create them in the project root after installation.
 - One factory per Docker host: fixed container names (`factory-nginx`,
   `factory-ui`, `factory-<route>`), network `factory-net`, and port
   `127.0.0.1:9000`.
 - Never touch unrelated Docker containers/networks/images or run `docker system prune`.
-- Do not hand-edit generated `members-map.yaml` or `.factory/nginx/members.conf`; edit
-  inputs and re-run `./install.sh`.
+- Do not hand-edit generated `.factory/members-map.yaml` or
+  `.factory/nginx/members.conf`; edit inputs under `.factory/` and re-run
+  `.factory/install.sh` (or `./install.sh` on a fresh checkout before relocation).
 
 ## Required user decisions checklist
 
 Before and during install, you must discuss and get answers for:
 
-- runtime directory (where the persistent factory will live);
+- persistent project directory (where the project and `.factory/` home live);
 - AI **provider** and which models each member will use;
 - how the API key and member token go into `.env`;
 - **project description** and main project rules (`PROJECT.md`);
@@ -66,14 +80,16 @@ Before and during install, you must discuss and get answers for:
 - task tracker and **external work communication** channels the manager will own
   (e.g. `gh`/GitHub Issues, Jira, chat, email); members are never chatted with
   directly;
-- final approval before running `./install.sh`;
+- final approval before running `./install.sh` (or `.factory/install.sh` if already
+  installed);
 - permission before running any optional paid smoke task.
 
 ---
 
 ## Step 0 — Preflight
 
-Run from the repo root (or before cloning, check the machine):
+Run from the project root (the fresh clone root before first install, or the project
+root with `.factory/` after install):
 
 ```bash
 docker info
@@ -92,8 +108,12 @@ Check:
   Chromium on first start).
 - Port `127.0.0.1:9000` is free.
 - If any managed factory containers already exist, **ask the user** whether this is
-  an update/reinstall of the existing factory (rerunning `./install.sh` preserves
-  data) or the wrong host. Do not run `delete.sh` without explicit instruction.
+  an update/reinstall of the existing factory (rerunning `.factory/install.sh` on an
+  existing install, or `./install.sh` from a fresh checkout, preserves data) or the
+  wrong host. Do not run `.factory/delete.sh` without explicit instruction.
+- If `.factory/install.sh` already exists, this project is already installed: use
+  `.factory/install.sh` for later runs; do not copy a fresh factory repo into the
+  project root over `.factory/`.
 
 **Discuss with the user:** confirm this is the intended machine, the existing
 factory state (if any), and that they want to continue on this host. Wait for their
@@ -101,17 +121,22 @@ confirmation before proceeding.
 
 ---
 
-## Step 1 — Prepare the persistent runtime directory
+## Step 1 — Prepare the persistent project directory
 
 **Discuss with the user first:**
 
-- Ask where the persistent runtime directory should live (suggest a clear path such
-  as `~/factory`) and confirm they want the repo cloned/copied there.
-- Explain that this directory will hold all factory data and must not be deleted or
-  moved after install.
+- Ask where the persistent project directory should live (suggest a clear path such
+  as `~/my-project`) and confirm they want the factory repo cloned/copied there.
+- Explain that this directory is the project workspace: on the first `./install.sh`
+  run, all factory files and setup inputs move into `.factory/` and the clone's `.git`
+  is removed, leaving a regular non-git project folder with the manager's `AGENTS.md`
+  and hidden `.factory/`.
+- Before first install, put only factory repo files and the setup inputs created in
+  Steps 2–7 here. Product/project files should be added to the project root after
+  installation.
 
 Then clone/copy the factory repo into the chosen directory and `cd` into it. All
-remaining commands run there unless noted. Confirm the final path with the user.
+remaining setup commands run there unless noted. Confirm the final path with the user.
 
 ---
 
@@ -134,6 +159,9 @@ Then:
 cp .env.example .env
 chmod 600 .env
 ```
+
+These setup steps create `.env` at the project root before installation; after install
+it moves to `.factory/.env`.
 
 `.env` has exactly two required keys:
 
@@ -160,7 +188,8 @@ content or copy template examples. Ask about:
 - definition of done/reporting expectations;
 - important references/links.
 
-Then create `PROJECT.md` at the runtime repo root from `templates/PROJECT.md`:
+Then create `PROJECT.md` at the project root from `templates/PROJECT.md` (it moves
+to `.factory/PROJECT.md` after installation):
 
 ```bash
 cp templates/PROJECT.md PROJECT.md
@@ -228,8 +257,8 @@ member step. Mark ownership up front:
 - `gate: human` is a separate optional approval checkpoint after a stage, not
   ownership.
 
-Copy `templates/flow.yaml` → `flow.yaml` at the runtime repo root and customize it
-with the user's agreed flow:
+Copy `templates/flow.yaml` → `flow.yaml` at the project root and customize it with
+the user's agreed flow (after installation it moves to `.factory/flow.yaml`):
 
 - replace/remove example stages; keep stage `id` values unique;
 - every stage must declare a valid `owner`;
@@ -254,10 +283,12 @@ instructions and review them with the user before writing. Include:
 - any project/tool/process constraints and collaboration expectations.
 
 Create each file at the path chosen in Step 7 (e.g. `roles/<route>.md`, relative to
-the repo root). These files are mounted into containers and used as each member's
-`AGENTS.md`. Paths resolve relative to repo root; missing files cause install to
-fail. Do not put secrets in instruction files. Confirm the final draft with the user
-for each member (or the whole set) before proceeding.
+the project root before install and to `.factory/` after install — the same relative
+path is preserved when the file moves into `.factory/`). These files are mounted into
+containers and used as each member's `AGENTS.md`. Paths resolve relative to the
+factory home (project root before install, `.factory/` after); missing files cause
+install to fail. Do not put secrets in instruction files. Confirm the final draft
+with the user for each member (or the whole set) before proceeding.
 
 ---
 
@@ -266,7 +297,8 @@ for each member (or the whole set) before proceeding.
 **Discuss with the user first:** summarize the provider, members, models,
 instruction files, Playwright/Git settings, and confirm they match what was agreed.
 
-Then:
+Then create `global_config.yaml` at the project root before install (it moves to
+`.factory/global_config.yaml` after install):
 
 ```bash
 cp global_config.example.yaml global_config.yaml
@@ -277,11 +309,12 @@ Edit it:
 - Top level: `provider: <provider id>` (required, global for every member).
 - `members`: map keyed by **route name** (required, at least one). Each member:
   - `model`: required model id;
-  - `instruction_file`: required path relative to repo root (must exist);
+  - `instruction_file`: required path relative to the factory home (project root
+    before install, `.factory/` after; must exist);
   - `playwright`: optional bool, default `false`;
   - optional git fields: `git_access` (bool, default `false`), `git_repo`,
-    `git_ssh_key` (raw/base64 PEM content), `git_ssh_key_file` (path relative to repo
-    root or absolute; must exist).
+    `git_ssh_key` (raw/base64 PEM content), `git_ssh_key_file` (path relative to the
+    factory home, or absolute; must exist).
 - Unknown/extra keys are rejected so typos fail fast. Do not put `PROVIDER_API_KEY`
   or `MEMBER_API_TOKEN` in this file.
 
@@ -295,7 +328,7 @@ user that the config matches the approved roster before installing.
 **Discuss with the user and get explicit approval before running anything.** Present
 a concise summary of the agreed setup:
 
-- runtime directory path;
+- project directory path;
 - provider and per-member model/route/tool plan;
 - `PROJECT.md` summary;
 - flow stage list with human-owned vs member-owned stages;
@@ -308,35 +341,45 @@ Ask the user to confirm and explicitly authorize the install. Only then run:
 ./install.sh
 ```
 
+On the first run from a fresh checkout, `install.sh` first moves all factory files and
+setup inputs into `.factory/`, removes the factory clone's `.git/`, and re-executes
+itself as `.factory/install.sh`. After that, the project root contains only the hidden
+`.factory/` home (plus `AGENTS.md` once Step 10 creates it) and is a regular non-git
+project folder. Use `.factory/install.sh` for all later reruns from the project root.
+
 Run with a generous timeout: first run installs host-side installer deps (`npm ci`),
-builds `team-member:local` from `docker/team-member` and `factory-ui:local` from
-`ui/`, pulls nginx/base image layers, creates
+builds `team-member:local` from `.factory/docker/team-member` and
+`factory-ui:local` from `.factory/ui/`, pulls nginx/base image layers, creates
 `.factory/members/<route>/{workspace,data}`, the `factory-net` network, member
-containers, the read-only UI snapshot `.factory/ui/` (including the approved
-`flow.yaml` and `PROJECT.md`), `factory-ui`, and `factory-nginx`, then waits for
-health. Members with `playwright: true` may download Chromium at startup; first
-install can take several minutes. Do not kill it prematurely.
+containers, the read-only UI snapshot `.factory/ui-data/` (including the approved
+`.factory/flow.yaml` and `.factory/PROJECT.md`), `factory-ui`, and `factory-nginx`,
+then waits for health. Members with `playwright: true` may download Chromium at
+startup; first install can take several minutes. Do not kill it prematurely.
 
 Notes:
 
-- UI snapshot/redeploy rule: `factory-ui` reads `.factory/ui/` (sanitized flow,
-  `PROJECT.md`, member metadata/settings, per-member effective `AGENTS.md`) at
-  startup only. Changes to `flow.yaml`, `PROJECT.md`, `global_config.yaml`, or role
-  instruction files are **not** live in the UI; rerun `./install.sh` after changes to
-  regenerate the snapshot and recreate `factory-ui` when changed. An unchanged rerun
-  keeps the existing `factory-ui` container. Member statuses poll live every 60
-  seconds and do not need a redeploy.
-- `factory-ui` has no host port, mounts only `.factory/ui:/ui-data:ro`, receives
+- UI snapshot/redeploy rule: `factory-ui` reads `.factory/ui-data/` (sanitized flow,
+  `PROJECT.md`, member metadata/settings, per-member effective `AGENTS.md`) at startup
+  only. Changes to `.factory/flow.yaml`, `.factory/PROJECT.md`,
+  `.factory/global_config.yaml`, or role instruction files under `.factory/` are
+  **not** live in the UI; rerun `.factory/install.sh` after changes to regenerate the
+  snapshot and recreate `factory-ui` when changed. An unchanged rerun keeps the
+  existing `factory-ui` container. Member statuses poll live every 60 seconds and do
+  not need a redeploy.
+- `factory-ui` has no host port, mounts only `.factory/ui-data:/ui-data:ro`, receives
   `MEMBER_API_TOKEN` as backend-only env, and uses `GATEWAY_URL=http://factory-nginx`.
   Never put secrets in UI inputs; responses and built assets must not contain tokens
   or keys.
 - On success it exits `0` and prints the summary (gateway URL/routes/map path).
-- On failure: read the printed error/logs, fix the input, and **tell the user what
-  failed and what you propose to change**; get approval before re-running if the
-  change affects project decisions. Re-running is idempotent: unchanged containers
-  are kept; changed config/image/instruction/`PROJECT.md` content recreates affected
-  members (all members when `PROJECT.md` changes), workspace and `/data` persist. Do
-  not run `delete.sh` to "fix" an error.
+- On failure: if the failure happens after relocation, inputs now live under
+  `.factory/` (`.factory/.env`, `.factory/global_config.yaml`, `.factory/PROJECT.md`,
+  `.factory/flow.yaml`, instruction files under `.factory/`); read the printed
+  error/logs, fix them there, and **tell the user what failed and what you propose to
+  change**; get approval before re-running if the change affects project decisions.
+  Re-running `.factory/install.sh` is idempotent:
+  unchanged containers are kept; changed config/image/instruction/`PROJECT.md`
+  content recreates affected members (all members when `PROJECT.md` changes),
+  workspace and `/data` persist. Do not run `.factory/delete.sh` to "fix" an error.
 - Installer validation runs before Docker changes; missing/invalid inputs (including
   missing/empty/whitespace-only `PROJECT.md`) fail fast.
 
@@ -367,9 +410,10 @@ For each member confirm in the status JSON:
 Also confirm project description and task-guide wiring:
 
 - every member container has `PROJECT.md` mounted read-only at `/var/project.md`
-  (same content as host `PROJECT.md`) and env `PROJECT_FILE=/var/project.md`;
+  (same content as host `.factory/PROJECT.md`) and env `PROJECT_FILE=/var/project.md`;
 - every member container has `how_to_work_with_tasks.md` mounted read-only at
-  `/var/how_to_work_with_tasks.md` (same content as host) and env
+  `/var/how_to_work_with_tasks.md` (same content as host
+  `.factory/how_to_work_with_tasks.md`) and env
   `TASKS_GUIDE_FILE=/var/how_to_work_with_tasks.md`;
 - every member's staged `/data/pi-agent/AGENTS.md` has its role instructions followed
   by a blank line and `Please read how to work with tasks here:
@@ -378,7 +422,8 @@ Also confirm project description and task-guide wiring:
   content is embedded in `AGENTS.md`.
 
 If anything is wrong: inspect logs (never print secrets), explain the issue to the
-user, agree on the fix, rerun `./install.sh` (and restart if needed), and re-verify.
+user, agree on the fix, rerun `.factory/install.sh` (and restart if needed), and
+re-verify.
 
 **Optional end-to-end check:** ask the user first (it uses provider tokens) before
 submitting one tiny task to one member — e.g. `POST /v1/<route>/tasks` with
@@ -394,12 +439,13 @@ correct before moving to manager setup.
 
 ## Step 10 — Discuss task tracking/external communication and create manager `AGENTS.md`
 
-The manager is a Pi session started from the runtime repo root; Pi auto-loads
-`AGENTS.md` there, reads `PROJECT.md` as canonical project description/rules, reads
-`how_to_work_with_tasks.md` for the shared task/result contract, and follows
-`flow.yaml` as the project workflow. The manager is the sole owner of external work
-communication; team members work only per `how_to_work_with_tasks.md`, post results
-inside their containers, and are not chatted with directly.
+The manager is a Pi session started from the **project root**; Pi auto-loads
+`AGENTS.md` there, reads `.factory/PROJECT.md` as canonical project
+description/rules, reads `.factory/how_to_work_with_tasks.md` for the shared
+task/result contract, and follows `.factory/flow.yaml` as the project workflow. The
+manager is the sole owner of external work communication; team members work only
+per `.factory/how_to_work_with_tasks.md`, post results inside their containers, and
+are not chatted with directly.
 
 **Discuss with the user first — ask which task tracker and external communication
 channels the manager should own and how:** e.g. GitHub Issues via `gh` (repo, labels,
@@ -408,84 +454,99 @@ updates. Ask for the exact repositories/labels/boards/channels or instructions; 
 not assume or invent them. If they do not want tracking yet, record that and say the
 manager must ask before tracking or posting externally.
 
-Copy `templates/manager-AGENTS.md` → `AGENTS.md` in the runtime repo root and fill
-every `CUSTOMIZE` section from the user-approved plan; review the draft with the user
-before finalizing:
+Copy `.factory/templates/manager-AGENTS.md` → `AGENTS.md` in the project root and
+fill every `CUSTOMIZE` section from the user-approved plan; review the draft with the
+user before finalizing:
 
-- project name and manager-specific notes; keep `PROJECT.md` at the runtime repo root
-  as canonical project rules and do not duplicate its contents in `AGENTS.md` (the
-  manager reads `PROJECT.md` at runtime);
+- project name and manager-specific notes; keep `.factory/PROJECT.md` as canonical
+  project rules and do not duplicate its contents in `AGENTS.md` (the manager reads
+  `.factory/PROJECT.md` at runtime);
 - member roster table (route, role/use-for, instruction file) from
-  `members-map.yaml` and the Step 6 instruction files;
-- workflow/flow reference (the manager reads `flow.yaml` at runtime);
+  `.factory/members-map.yaml` and the Step 6 instruction files (paths relative to
+  `.factory/`);
+- workflow/flow reference (the manager reads `.factory/flow.yaml` at runtime);
 - external work communication ownership: fill the External work communication section
   with the user's Jira/GitHub/chat/email/user-update setup; state that team members
   are task workers in isolated containers, are not chatted with directly, follow only
-  `how_to_work_with_tasks.md` (+ `PROJECT.md` + role instructions), and post results
-  inside their containers (SQLite/API) which the manager reads/verifies and translates
-  into external communication;
+  `.factory/how_to_work_with_tasks.md` (+ `.factory/PROJECT.md` + role instructions),
+  and post results inside their containers (SQLite/API) which the manager
+  reads/verifies and translates into external communication;
 - task tracking details from the user's choice above, with rules for
   creating/updating/closing task items; if none is configured, instruct the manager
   to ask the user before tracking;
 - Remove the template header comment and every `CUSTOMIZE` marker/placeholder; keep
   the stable runtime/REST/safety sections. Do not put secrets in `AGENTS.md` or
-  `flow.yaml`. Ensure the **very last line** of `AGENTS.md` is exactly
-  `Project details are available in PROJECT.md` with no content after it, and that
-  the line `Please read how to work with tasks here: how_to_work_with_tasks.md`
+  `.factory/flow.yaml`. Ensure the **very last line** of `AGENTS.md` is exactly
+  `Project details are available in .factory/PROJECT.md` with no content after it,
+  and that the line
+  `Please read how to work with tasks here: .factory/how_to_work_with_tasks.md`
   appears before it.
 
 Validate before handoff:
 
-- no `CUSTOMIZE`/`[CUSTOMIZE` placeholders remain in `AGENTS.md` or `PROJECT.md`;
-- `PROJECT.md` and `how_to_work_with_tasks.md` exist at runtime repo root
+- no `CUSTOMIZE`/`[CUSTOMIZE` placeholders remain in `AGENTS.md` or
+  `.factory/PROJECT.md`;
+- `.factory/PROJECT.md` and `.factory/how_to_work_with_tasks.md` exist
   (`PROJECT.md` non-empty);
 - `AGENTS.md` contains the line
-  `Please read how to work with tasks here: how_to_work_with_tasks.md` and ends with
-  the exact final line `Project details are available in PROJECT.md` (no trailing
-  content after it);
-- every stage in `flow.yaml` has a valid `owner`; every `owner: member` route exists
-  in `members-map.yaml`; no `owner: human` stage has a `member`;
-- `PROJECT.md`, `AGENTS.md`, and `flow.yaml` are all at the runtime repo root.
+  `Please read how to work with tasks here: .factory/how_to_work_with_tasks.md` and
+  ends with the exact final line
+  `Project details are available in .factory/PROJECT.md` (no trailing content after
+  it);
+- every stage in `.factory/flow.yaml` has a valid `owner`; every `owner: member` route
+  exists in `.factory/members-map.yaml`; no `owner: human` stage has a `member`;
+- `AGENTS.md` is at the project root; `.factory/PROJECT.md`, `.factory/flow.yaml`,
+  `.factory/members-map.yaml`, and `.factory/how_to_work_with_tasks.md` are under
+  `.factory/`.
 
-If you changed `flow.yaml` after install, rerun `./install.sh` so the UI snapshot
-updates (and mention this to the user). Ask the user to review/finalize `AGENTS.md`
-with you.
+If you changed `.factory/flow.yaml` after install, rerun `.factory/install.sh` so the
+UI snapshot updates (and mention this to the user). Ask the user to review/finalize
+`AGENTS.md` with you.
 
 ---
 
 ## Step 11 — Handoff and emergency stop
 
-- **Keep the runtime repo directory** (with `.factory/`, `members-map.yaml`, `.env`,
-  `global_config.yaml`, `PROJECT.md`, instruction files, `AGENTS.md`, `flow.yaml`).
-  Do not delete it.
-- With the user's confirmation, copy `stop.sh` somewhere convenient for emergency
-  stops, e.g.:
+- **Keep the project directory** containing `AGENTS.md` and the hidden `.factory/`
+  factory home (`members/`, `nginx/`, `ui-data/`, `members-map.yaml`, source,
+  config, docs, instruction files). After install it is a regular non-git folder
+  (the factory clone `.git` was removed); do not delete or move it.
+- With the user's confirmation, copy `.factory/stop.sh` somewhere convenient for
+  emergency stops, e.g.:
 
   ```bash
-  cp stop.sh ~/factory-stop.sh
+  cp .factory/stop.sh ~/factory-stop.sh
   chmod +x ~/factory-stop.sh
   ```
 
-  `stop.sh` works from anywhere (it finds containers by Docker labels) and stops
-  nginx first, then `factory-ui` and all members gracefully, preserving all data,
-  containers, and `.factory/ui`. It is not a delete. Re-running `./install.sh` from
-  the runtime directory starts existing containers again and preserves workspace/data.
+  `.factory/stop.sh` works from anywhere (it finds containers by Docker labels) and
+  stops nginx first, then `factory-ui` and all members gracefully, preserving all
+  data, containers, and `.factory/ui-data`. It is not a delete. Re-running
+  `.factory/install.sh` from the project root starts existing containers again and
+  preserves workspace/data.
 
 - Present the final handoff to the user (without printing secrets):
   - installation succeeded; gateway base URL `http://127.0.0.1:9000` and read-only UI
     at `http://127.0.0.1:9000/` (Flow and Members pages);
-  - generated `members-map.yaml` path and configured route names;
-  - manager files `AGENTS.md`, `flow.yaml`, and `PROJECT.md` at runtime repo root
-    (`PROJECT.md` is canonical project rules and available to members read-only at
-    `/var/project.md`), and the configured task tracker/external communication setup;
+  - generated `.factory/members-map.yaml` path and configured route names;
+  - manager `AGENTS.md` at the project root; `.factory/flow.yaml`,
+    `.factory/PROJECT.md` (canonical project rules, available to members read-only
+    at `/var/project.md`), and `.factory/how_to_work_with_tasks.md`; and the
+    configured task tracker/external communication setup;
+  - the project root is a regular non-git folder containing `AGENTS.md` + `.factory/`;
+    create product files in the project root, not inside `.factory/`;
   - the manager is responsible for external work communication (Jira/chat/tracker/etc.);
-    team members work only per `how_to_work_with_tasks.md` and report results inside
-    their containers — they are not designed for direct chat;
-  - start the manager Pi session from the runtime repo directory so `AGENTS.md` loads;
-  - authenticated calls require `Authorization: Bearer <MEMBER_API_TOKEN>` from `.env`;
-  - runtime directory path and emergency stop path;
-  - how to update: edit config/instructions/`PROJECT.md`/`flow.yaml`/`.env` and rerun
-    `./install.sh` (data preserved; UI snapshot/container refreshes only on rerun);
-  - `./delete.sh` fully wipes managed containers (including `factory-ui`), `.factory/`
-    (including `.factory/ui`), and `members-map.yaml` — do not run unless the user
-    explicitly asks; it preserves images such as `factory-ui:local`.
+    team members work only per `.factory/how_to_work_with_tasks.md` and report results
+    inside their containers — they are not designed for direct chat;
+  - start the manager Pi session from the **project root** so `AGENTS.md` loads;
+  - authenticated calls require `Authorization: Bearer <MEMBER_API_TOKEN>` from
+    `.factory/.env`;
+  - project directory and `.factory/` factory home paths, and emergency stop path;
+  - how to update: edit files under `.factory/` (`global_config.yaml`, instructions,
+    `PROJECT.md`, `flow.yaml`, `.env`) and rerun `.factory/install.sh` from the project
+    root (data preserved; UI snapshot/container refreshes only on rerun);
+  - `.factory/delete.sh` fully wipes managed containers (including `factory-ui`) and
+    factory runtime state under `.factory/` (`members/`, `nginx/`, `ui-data/`,
+    `members-map.yaml`) — do not run unless the user explicitly asks; it preserves
+    factory source/config/inputs under `.factory/`, `AGENTS.md`, and images such as
+    `factory-ui:local`.

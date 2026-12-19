@@ -15,6 +15,7 @@ Every team member gets its own isolated environment, its own persistent memory, 
 - **Humans in the loop** — mark steps as human-owned or add approval gates, so the manager never assigns your decisions to an AI employee.
 - **Visibility at a glance** — a clean local dashboard shows your workflow and the live health and current tasks of every team member.
 - **Ready in minutes** — one install script wires up your members, routing, workspace isolation, and dashboard.
+- **A clean project folder** — after install, your project root holds only the manager's `AGENTS.md` (plus a hidden `.factory/` home for all factory files and state), with no factory git repository attached.
 - **Yours, locally** — runs on your own machine, with local-only access and an MIT license.
 
 ## How it works
