@@ -25,6 +25,12 @@ See `TECH_DETAILS.md` for architecture and script reference.
   ask for explicit approval.
 - **No silent assumptions.** If the user has not answered something required, stay
   blocked and ask again; do not choose on their behalf.
+- **Manager owns external work communication.** The manager is solely responsible for
+  external communication such as Jira, GitHub issues/trackers, chat, email, and
+  stakeholder/user updates. Team members are isolated task workers, not chat contacts:
+  they work only according to `how_to_work_with_tasks.md` and post their work results
+  inside their containers (SQLite/API). Do not configure members as chat/Jira endpoints
+  or ask them to update external channels.
 - **Secrets:** never print, echo, log, or paste `PROVIDER_API_KEY`,
   `MEMBER_API_TOKEN`, or git private keys. Do not ask the user to paste API keys into
   chat — ask them to fill `.env` themselves (or confirm it is filled). If asked to
@@ -57,7 +63,9 @@ Before and during install, you must discuss and get answers for:
 - **human roles/responsibilities**: which decisions and manual steps stay with the
   user, plus **delivery flow** stages, ownership, gates, and transitions (`flow.yaml`);
 - each member's instruction file content;
-- task tracker choice (e.g. `gh`/GitHub Issues or another tracker);
+- task tracker and **external work communication** channels the manager will own
+  (e.g. `gh`/GitHub Issues, Jira, chat, email); members are never chatted with
+  directly;
 - final approval before running `./install.sh`;
 - permission before running any optional paid smoke task.
 
@@ -194,6 +202,10 @@ continuing.
 - Resource/rate-limit impact of the number of members (each runs its own container
   and agent; each Playwright member adds a browser and Chromium download). Keep the
   roster to what the user actually needs.
+- Clarify the boundary: team members are task workers in isolated containers, not
+  chat contacts. They work only according to `how_to_work_with_tasks.md` and post
+  results inside their containers; all external work communication (Jira, trackers,
+  chat, email, user updates) is handled by the manager.
 
 Present the proposed roster + human responsibilities and ask the user to confirm or
 adjust. Do not create files until they approve.
@@ -380,18 +392,21 @@ correct before moving to manager setup.
 
 ---
 
-## Step 10 — Discuss task tracking and create manager `AGENTS.md`
+## Step 10 — Discuss task tracking/external communication and create manager `AGENTS.md`
 
 The manager is a Pi session started from the runtime repo root; Pi auto-loads
 `AGENTS.md` there, reads `PROJECT.md` as canonical project description/rules, reads
 `how_to_work_with_tasks.md` for the shared task/result contract, and follows
-`flow.yaml` as the project workflow.
+`flow.yaml` as the project workflow. The manager is the sole owner of external work
+communication; team members work only per `how_to_work_with_tasks.md`, post results
+inside their containers, and are not chatted with directly.
 
-**Discuss with the user first — ask which task tracker to use and how:** e.g. GitHub
-Issues via `gh` (repo, labels, optional project board) or another tracker. Ask for
-the exact repository/labels/board or instructions; do not assume or invent them.
-If they do not want tracking yet, record that and say the manager must ask before
-tracking.
+**Discuss with the user first — ask which task tracker and external communication
+channels the manager should own and how:** e.g. GitHub Issues via `gh` (repo, labels,
+optional project board), Jira project/board, chat channels, email, or user status
+updates. Ask for the exact repositories/labels/boards/channels or instructions; do
+not assume or invent them. If they do not want tracking yet, record that and say the
+manager must ask before tracking or posting externally.
 
 Copy `templates/manager-AGENTS.md` → `AGENTS.md` in the runtime repo root and fill
 every `CUSTOMIZE` section from the user-approved plan; review the draft with the user
@@ -403,6 +418,12 @@ before finalizing:
 - member roster table (route, role/use-for, instruction file) from
   `members-map.yaml` and the Step 6 instruction files;
 - workflow/flow reference (the manager reads `flow.yaml` at runtime);
+- external work communication ownership: fill the External work communication section
+  with the user's Jira/GitHub/chat/email/user-update setup; state that team members
+  are task workers in isolated containers, are not chatted with directly, follow only
+  `how_to_work_with_tasks.md` (+ `PROJECT.md` + role instructions), and post results
+  inside their containers (SQLite/API) which the manager reads/verifies and translates
+  into external communication;
 - task tracking details from the user's choice above, with rules for
   creating/updating/closing task items; if none is configured, instruct the manager
   to ask the user before tracking;
@@ -456,7 +477,10 @@ with you.
   - generated `members-map.yaml` path and configured route names;
   - manager files `AGENTS.md`, `flow.yaml`, and `PROJECT.md` at runtime repo root
     (`PROJECT.md` is canonical project rules and available to members read-only at
-    `/var/project.md`), and the configured task tracker;
+    `/var/project.md`), and the configured task tracker/external communication setup;
+  - the manager is responsible for external work communication (Jira/chat/tracker/etc.);
+    team members work only per `how_to_work_with_tasks.md` and report results inside
+    their containers — they are not designed for direct chat;
   - start the manager Pi session from the runtime repo directory so `AGENTS.md` loads;
   - authenticated calls require `Authorization: Bearer <MEMBER_API_TOKEN>` from `.env`;
   - runtime directory path and emergency stop path;

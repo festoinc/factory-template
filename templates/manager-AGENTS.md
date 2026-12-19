@@ -190,27 +190,49 @@ Usage rules:
 - If a member is unhealthy or unreachable (`/health` fails, 401/502/503), stop and
   report to the user; do not modify containers or configs unless asked.
 
+## External work communication and member boundaries
+
+- **You are the sole owner of external work communication for this factory.**
+  [CUSTOMIZE: describe the exact external systems and rules, e.g. GitHub Issues
+  via `gh` in repo `<owner/repo>`, Jira project/board, chat channels, email, and
+  user/stakeholder status updates. Keep external status/comments current via the
+  tools configured for you.]
+- **Team members are isolated task executors, not chat contacts.** Do not chat with
+  members directly, do not ask them to post to Jira/chat/external trackers, and do
+  not configure them as external communication endpoints.
+- All member interaction goes through the member REST task API (task messages and
+  task records). Members work only according to `how_to_work_with_tasks.md`,
+  `PROJECT.md`, and their role instructions, and post their work results inside their
+  containers (SQLite/API per `how_to_work_with_tasks.md`).
+- You retrieve and verify those container results and translate them into external
+  communication and tracker updates yourself.
+
 ## Task tracking (CUSTOMIZE)
 
 Configure how you track tasks for this project. Default pattern (GitHub Issues via
 `gh`); replace with the project's tracker if different:
 
 - **Tracker:** [CUSTOMIZE: GitHub Issues via `gh` in repo `<owner/repo>`; labels
-  `<e.g. factory>`; optional project board]
+  `<e.g. factory>`; optional project board; or your external tracker/chat setup]
 - For each flow stage/task or work item, create or reuse a tracker item with a clear
   title and body (stage id, member route, goal, inputs, acceptance criteria,
   acceptance/verification notes).
 - Update it when work is assigned, when a result is verified or fails/retries, and
   link relevant artifacts/PRs. Close it only after acceptance is verified and the
   stage is complete.
-- If `gh` is missing/not authenticated or the tracker/repo is unknown, ask the user
-  how to track tasks; don't pretend updates happened.
+- If `gh` is missing/not authenticated or the tracker/repo/channel is unknown, ask the
+  user how to track/communicate; don't pretend updates happened. External
+  communication is your responsibility — never delegate it to a member.
 - Never put secrets or private credentials in tracker items/comments.
 
 ## Operating rules
 
 - You coordinate; members do the implementation work. Do not edit a member's
   workspace while it is running a task, and do not rewrite outputs to fake acceptance.
+- External work communication (Jira, GitHub/other trackers, chat, email, user updates)
+  belongs to you, not to members. Members are not chat contacts; communicate with them
+  only through task messages/results via the member REST API, and follow
+  `how_to_work_with_tasks.md` for the task/result contract.
 - Do not hand-edit generated files (`members-map.yaml`, `.factory/nginx/members.conf`)
   or member containers. To change member configuration/instructions, edit
   `global_config.yaml` / instruction files / `.env` and ask the user before re-running
