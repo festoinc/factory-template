@@ -1,29 +1,66 @@
 # First Installation — Instructions for the AI Agent
 
-You are installing the Local Agent Factory for the first time on this machine.
-Follow these steps in order. See `TECH_DETAILS.md` for architecture and script details.
+You are helping the user install the Local Agent Factory for the first time.
 
-## Safety rules (read first)
+**This is an interactive, consultative installation — not an autonomous one.** Every
+step below involves decisions that belong to the user. Do not infer project details,
+provider, models, member roles, human responsibilities, delivery flow, or tracking
+setup from repository examples or templates. Ask, wait for the user's answer, repeat
+the decision back, and get confirmation before continuing.
 
-- **Never print, echo, log, or paste secrets** (`PROVIDER_API_KEY`, `MEMBER_API_TOKEN`,
-  git private keys) into the chat or command output. Do not use `set -x` around secret
-  handling.
+See `TECH_DETAILS.md` for architecture and script reference.
+
+## Interaction contract (read first)
+
+- **Every step is a conversation.** For each step's **Discuss with the user** bullets:
+  ask clear questions (you may propose options and a recommendation), then **stop
+  and wait** for the user's reply.
+- **Never treat template/example values as answers.** Do not copy
+  `anthropic`, example member names/models, template roles, example stages, or
+  placeholder text into the user's project without asking.
+- **Summarize decisions back** after each discussion and get explicit confirmation
+  before writing files or moving to the next step.
+- **Ask before state-changing commands.** Before running `./install.sh` (and before
+  any destructive or paid action), present a concise summary of the agreed setup and
+  ask for explicit approval.
+- **No silent assumptions.** If the user has not answered something required, stay
+  blocked and ask again; do not choose on their behalf.
+- **Secrets:** never print, echo, log, or paste `PROVIDER_API_KEY`,
+  `MEMBER_API_TOKEN`, or git private keys. Do not ask the user to paste API keys into
+  chat — ask them to fill `.env` themselves (or confirm it is filled). If asked to
+  generate `MEMBER_API_TOKEN`, write it without displaying it in output.
 - **Never commit `.env`** (it is gitignored).
 - **Do not run `./delete.sh`** during installation. It permanently deletes managed
-  containers and all factory data (workspaces, SQLite/Pi sessions, Playwright cache,
-  keys, generated config). Only run it on explicit user request.
+  containers and all factory data. Only run it on explicit user request.
 - **Keep the cloned/copied repo directory as the persistent runtime directory.** It
-  contains `.factory/` (member workspaces + data), `members-map.yaml`, generated nginx
-  config, `.env`, `global_config.yaml`, `PROJECT.md`, instruction files, `AGENTS.md`,
-  and `flow.yaml`. Do not delete or move it after install. (You can clone additional
-  copies elsewhere, but not the runtime copy.)
+  contains `.factory/`, `members-map.yaml`, generated nginx config, `.env`,
+  `global_config.yaml`, `PROJECT.md`, instruction files, `AGENTS.md`, and `flow.yaml`.
+  Do not delete or move it after install.
 - One factory per Docker host: fixed container names (`factory-nginx`,
   `factory-ui`, `factory-<route>`), network `factory-net`, and port
   `127.0.0.1:9000`.
 - Never touch unrelated Docker containers/networks/images or run `docker system prune`.
 - Do not hand-edit generated `members-map.yaml` or `.factory/nginx/members.conf`; edit
-  inputs (`global_config.yaml` / `PROJECT.md` / instruction files / `.env`) and re-run
-  `./install.sh`.
+  inputs and re-run `./install.sh`.
+
+## Required user decisions checklist
+
+Before and during install, you must discuss and get answers for:
+
+- runtime directory (where the persistent factory will live);
+- AI **provider** and which models each member will use;
+- how the API key and member token go into `.env`;
+- **project description** and main project rules (`PROJECT.md`);
+- **team members**: their roles/responsibilities, route names, tools (Playwright,
+  Git), and model per member;
+- **human roles/responsibilities**: which decisions and manual steps stay with the
+  user, plus **delivery flow** stages, ownership, gates, and transitions (`flow.yaml`);
+- each member's instruction file content;
+- task tracker choice (e.g. `gh`/GitHub Issues or another tracker);
+- final approval before running `./install.sh`;
+- permission before running any optional paid smoke task.
+
+---
 
 ## Step 0 — Preflight
 
@@ -36,78 +73,187 @@ npm --version
 docker ps -a --filter label=factory.managed=true
 ```
 
-Also confirm:
+Check:
 
 - Docker daemon is reachable and current user can use it.
 - Network access works (first run needs `npm ci`, Docker base image/nginx pulls, and
   package installs inside the image build).
-- Enough disk space for the image build and each member's `.factory/members/<route>/`
-  data (Playwright members each download their own Chromium into their own `/data` on
-  first start).
+- Enough disk space for image builds and each member's
+  `.factory/members/<route>/` data (Playwright members each download their own
+  Chromium on first start).
 - Port `127.0.0.1:9000` is free.
-- **If any managed factory containers already exist**, stop and ask the user whether
-  they want an update/reinstall of the existing factory (re-running `./install.sh`
-  preserves data) or are on the wrong host. Do not run `delete.sh` without explicit
-  instruction.
+- If any managed factory containers already exist, **ask the user** whether this is
+  an update/reinstall of the existing factory (rerunning `./install.sh` preserves
+  data) or the wrong host. Do not run `delete.sh` without explicit instruction.
 
-## Step 1 — Copy the repo locally
+**Discuss with the user:** confirm this is the intended machine, the existing
+factory state (if any), and that they want to continue on this host. Wait for their
+confirmation before proceeding.
 
-Clone or copy the factory repo to a **persistent** runtime directory (for example
-`~/factory`) and `cd` into it. All remaining commands run from that directory unless
-noted.
+---
 
-## Step 2 — Create `.env`
+## Step 1 — Prepare the persistent runtime directory
+
+**Discuss with the user first:**
+
+- Ask where the persistent runtime directory should live (suggest a clear path such
+  as `~/factory`) and confirm they want the repo cloned/copied there.
+- Explain that this directory will hold all factory data and must not be deleted or
+  moved after install.
+
+Then clone/copy the factory repo into the chosen directory and `cd` into it. All
+remaining commands run there unless noted. Confirm the final path with the user.
+
+---
+
+## Step 2 — Choose the AI provider and create `.env`
+
+**Discuss with the user first — do not pick a provider or model for them:**
+
+- Which **provider** will be used (Pi provider id, e.g. `anthropic`, `openai`,
+  `deepseek`, etc.)? Confirm it matches the API key the user has.
+- Which **model ids** are valid/desired for this provider (you will ask per member
+  in Step 4, but confirm the provider/model naming now).
+- Ask the user to put the provider API key into `.env` themselves (or confirm it is
+  already filled). Never ask them to paste the key into chat.
+- Ask whether they want to supply `MEMBER_API_TOKEN` or have you generate a strong
+  random token into `.env` without printing it.
+
+Then:
 
 ```bash
 cp .env.example .env
 chmod 600 .env
 ```
 
-Fill in exactly these two keys:
+`.env` has exactly two required keys:
 
-- `PROVIDER_API_KEY` — the AI provider API key supplied by the user. It is passed to
-  every member as `PROVIDER_API_KEY`; only one provider/key is supported.
-- `MEMBER_API_TOKEN` — the bearer token for member `/api/v1/*` calls, shared by all
-  members through nginx. Ask the user for it, or generate a strong random value (e.g.
-  `openssl rand -hex 32`). Callers must send it as
-  `Authorization: Bearer <MEMBER_API_TOKEN>`.
+- `PROVIDER_API_KEY` — shared AI provider API key passed to every member as
+  `PROVIDER_API_KEY`; only one provider/key is supported.
+- `MEMBER_API_TOKEN` — shared bearer token for member `/api/v1/*` calls through
+  nginx (`Authorization: Bearer <MEMBER_API_TOKEN>`).
 
-Never echo or print these values; never commit `.env`.
+Never echo or print these values; never commit `.env`. Confirm with the user that
+`.env` is filled and the provider choice is final before moving on.
 
-Confirm with the user the provider id (e.g. `anthropic`, `openai`, `deepseek`) that
-matches the key, and agree on valid model ids for each member (needed in
-`global_config.yaml`). If unclear, ask the user.
+---
 
-## Step 3 — Plan the members with the user
+## Step 3 — Discuss and create the project description (`PROJECT.md`)
 
-Before creating files, propose and confirm with the user:
+**Discuss with the user first:** interview them about the project — do not invent
+content or copy template examples. Ask about:
 
-- **Route name** per member: the key in `global_config.yaml`; must match
-  `^[a-z0-9][a-z0-9-]*$`. `nginx` is reserved and cannot be used as a route name.
-- **Purpose / role** of each member (determines its instruction file).
-- **Model** per member (valid model id for the chosen global provider).
-- **Playwright**: on/off per member. Note each Playwright member downloads Chromium
-  into its own `/data` on first start (time + disk per member).
-- **Git** (optional): `git_access` true/false, plus `git_repo` and one of
-  `git_ssh_key` / `git_ssh_key_file` if git access is needed.
-- Resource/rate-limit impact of the number of members (each is its own container
-  running a Pi agent; each Playwright member adds a browser). Keep the roster to what
-  the user actually needs.
+- project name, purpose/product overview, users/customers;
+- goals, scope, non-goals;
+- architecture/tech stack, repository/workspace layout;
+- coding conventions, quality/testing rules;
+- security/privacy/operational constraints;
+- definition of done/reporting expectations;
+- important references/links.
 
-## Step 4 — Create instruction file for each member
+Then create `PROJECT.md` at the runtime repo root from `templates/PROJECT.md`:
 
-For every planned member, create its instruction file (e.g. `roles/<route>.md`,
-relative to the repo root) containing:
+```bash
+cp templates/PROJECT.md PROJECT.md
+```
+
+Fill every section from the user's answers; present the draft for review and update
+it until the user confirms it. Rules:
+
+- Remove all template comments/instructions/placeholders (e.g. `[CUSTOMIZE: ...]`);
+  file must be non-empty.
+- **Never put secrets** in `PROJECT.md` (no API keys, tokens, passwords, private
+  keys, `.env` values).
+- Keep member-specific duties in member instruction files (Step 6), and workflow
+  stages/ownership in `flow.yaml` (Step 5); do not duplicate them here.
+- Do not commit a runtime `PROJECT.md` into the factory template repo; the template
+  stays at `templates/PROJECT.md`.
+
+Confirm with the user that `PROJECT.md` accurately reflects the project before
+continuing.
+
+---
+
+## Step 4 — Plan the team members and human roles with the user
+
+**Discuss with the user first — this is their team design, not a default:**
+
+- What **member roles** do they need (e.g. analyst, architect, developer, reviewer,
+  QA, release — only if the user confirms these or their own roles)?
+- For each member:
+  - **Route name** (key in `global_config.yaml`): must match
+    `^[a-z0-9][a-z0-9-]*$`; `nginx` is reserved.
+  - **Purpose/responsibilities** and how it fits the flow.
+  - **Model** to use (valid model id for the chosen provider).
+  - **Tools**: Playwright on/off; Git access on/off, plus `git_repo` and key source
+    (raw/base64 `git_ssh_key` or `git_ssh_key_file`) if needed.
+- Which **roles/steps stay with the human user(s)** (decisions, approvals, manual
+  setup, credentials, external actions) — these become human-owned flow steps in
+  Step 5. Ask about human roles/owners, not only AI members.
+- Resource/rate-limit impact of the number of members (each runs its own container
+  and agent; each Playwright member adds a browser and Chromium download). Keep the
+  roster to what the user actually needs.
+
+Present the proposed roster + human responsibilities and ask the user to confirm or
+adjust. Do not create files until they approve.
+
+---
+
+## Step 5 — Discuss and design the delivery flow (`flow.yaml`)
+
+**Discuss with the user first — the workflow must come from them:**
+
+Ask for the idea → production **delivery flow**: stages, their order, which stages
+are handled by a **human** vs a **member** container, outputs/deliverables, acceptance
+criteria, approval gates, loop-backs/failure paths, and which member route owns each
+member step. Mark ownership up front:
+
+- `owner: member` — performed by a team-member container; requires
+  `member: <route>` from the approved roster;
+- `owner: human` — performed by the user (decision, manual action, review, external
+  setup); **must not have a `member` field** and must never be delegated;
+- `gate: human` is a separate optional approval checkpoint after a stage, not
+  ownership.
+
+Copy `templates/flow.yaml` → `flow.yaml` at the runtime repo root and customize it
+with the user's agreed flow:
+
+- replace/remove example stages; keep stage `id` values unique;
+- every stage must declare a valid `owner`;
+- `owner: member` stages require a valid member route from Step 4;
+- `owner: human` stages must omit `member`;
+- fill `goal`, `instructions`, `inputs`, `outputs`, `acceptance`, `gate`, `next`
+  (including any `{when, to}` branches), and `on_failure`;
+- remove example/template comments that do not apply.
+
+Present the resulting flow outline to the user, ask for edits, and wait for explicit
+approval before continuing.
+
+---
+
+## Step 6 — Create instruction files for each member
+
+**Discuss with the user first:** for each approved member, draft its role
+instructions and review them with the user before writing. Include:
 
 - who the member is, its responsibilities and boundaries;
-- what "done" means for its tasks, expected outputs/artifacts;
-- any project/tool/process constraints.
+- what "done" means, expected outputs/artifacts;
+- any project/tool/process constraints and collaboration expectations.
 
-This file is mounted into the container and used as the member's `AGENTS.md`. Paths
-are resolved relative to the repo root; missing files cause install to fail. Do not
-put secrets in instruction files.
+Create each file at the path chosen in Step 7 (e.g. `roles/<route>.md`, relative to
+the repo root). These files are mounted into containers and used as each member's
+`AGENTS.md`. Paths resolve relative to repo root; missing files cause install to
+fail. Do not put secrets in instruction files. Confirm the final draft with the user
+for each member (or the whole set) before proceeding.
 
-## Step 5 — Create `global_config.yaml`
+---
+
+## Step 7 — Create `global_config.yaml` from the approved plan
+
+**Discuss with the user first:** summarize the provider, members, models,
+instruction files, Playwright/Git settings, and confirm they match what was agreed.
+
+Then:
 
 ```bash
 cp global_config.example.yaml global_config.yaml
@@ -126,201 +272,185 @@ Edit it:
 - Unknown/extra keys are rejected so typos fail fast. Do not put `PROVIDER_API_KEY`
   or `MEMBER_API_TOKEN` in this file.
 
-Re-check that every `instruction_file`/`git_ssh_key_file` exists before installing.
+Re-check that every `instruction_file`/`git_ssh_key_file` exists; confirm with the
+user that the config matches the approved roster before installing.
 
-## Step 6 — Create `PROJECT.md` (mandatory)
+---
 
-`PROJECT.md` at the runtime repo root is the mandatory project-wide description and
-rules file shared by the manager and every member. Before running `./install.sh`:
+## Step 8 — Get final approval, then run `./install.sh`
 
-```bash
-cp templates/PROJECT.md PROJECT.md
-```
+**Discuss with the user and get explicit approval before running anything.** Present
+a concise summary of the agreed setup:
 
-Fill every section from the user/project information:
+- runtime directory path;
+- provider and per-member model/route/tool plan;
+- `PROJECT.md` summary;
+- flow stage list with human-owned vs member-owned stages;
+- instruction files;
+- `.env` ready (never show values).
 
-- project name, purpose/product overview, users/customers;
-- goals, scope, non-goals;
-- architecture/tech stack, repository/workspace layout;
-- coding conventions, quality/testing rules;
-- security/privacy/operational constraints;
-- definition of done/reporting expectations;
-- important references/links.
-
-Rules:
-
-- Remove all template comments, instructions, and placeholders (e.g. `[CUSTOMIZE: ...]`)
-  and make sure the file is non-empty.
-- Never put secrets in `PROJECT.md`: no `PROVIDER_API_KEY`, `MEMBER_API_TOKEN`, API
-  keys, tokens, passwords, private keys, or `.env` values. Keep secrets in `.env` or
-  the secrets mechanism.
-- Keep member-specific duties in each member's instruction file (Step 4) and workflow
-  stages/ownership/gates in `flow.yaml`; do not duplicate them in `PROJECT.md`.
-- Confirm `PROJECT.md` is a regular, non-empty file at the runtime repo root before
-  continuing. `./install.sh` validates it (missing, empty, or whitespace-only fails
-  before any Docker changes).
-- Do not commit a runtime `PROJECT.md` to the factory repo if you are working in the
-  factory template checkout; the template stays at `templates/PROJECT.md`.
-
-## Step 7 — Run `./install.sh`
+Ask the user to confirm and explicitly authorize the install. Only then run:
 
 ```bash
 ./install.sh
 ```
 
-- Run with a generous timeout: first run installs host-side installer deps (`npm ci`),
-  builds `team-member:local` from `docker/team-member` and `factory-ui:local` from
-  `ui/`, pulls nginx/base image layers, creates
-  `.factory/members/<route>/{workspace,data}`, the `factory-net` network, member
-  containers, the read-only UI snapshot `.factory/ui/`, `factory-ui`, and
-  `factory-nginx`, then waits for health. Members with `playwright: true` may download
-  Chromium at startup; first install can take several minutes. Do not kill it
-  prematurely.
+Run with a generous timeout: first run installs host-side installer deps (`npm ci`),
+builds `team-member:local` from `docker/team-member` and `factory-ui:local` from
+`ui/`, pulls nginx/base image layers, creates
+`.factory/members/<route>/{workspace,data}`, the `factory-net` network, member
+containers, the read-only UI snapshot `.factory/ui/` (including the approved
+`flow.yaml` and `PROJECT.md`), `factory-ui`, and `factory-nginx`, then waits for
+health. Members with `playwright: true` may download Chromium at startup; first
+install can take several minutes. Do not kill it prematurely.
+
+Notes:
+
 - UI snapshot/redeploy rule: `factory-ui` reads `.factory/ui/` (sanitized flow,
   `PROJECT.md`, member metadata/settings, per-member effective `AGENTS.md`) at
   startup only. Changes to `flow.yaml`, `PROJECT.md`, `global_config.yaml`, or role
-  instruction files are **not** live in the UI; rerun `./install.sh` to regenerate the
-  snapshot and recreate `factory-ui` when its snapshot or image changed. An unchanged
-  rerun keeps the existing `factory-ui` container. Member status is polled live every
-  60 seconds through nginx and does not need a redeploy.
-- The `factory-ui` container has no host port, mounts only `.factory/ui:/ui-data:ro`,
-  receives `MEMBER_API_TOKEN` as backend-only env, and uses
-  `GATEWAY_URL=http://factory-nginx`. Never put secrets in UI inputs; responses and
-  built assets must not contain tokens or keys.
-- It must exit `0` and print the success summary (gateway URL/routes/map path).
-- On failure: read the printed error/logs, fix `.env`, `global_config.yaml`,
-  `PROJECT.md`, or instruction files, then rerun `./install.sh`. Re-running is
-  idempotent: unchanged containers are kept, changed config/image/instruction/
-  `PROJECT.md` content recreates only affected members (all members when `PROJECT.md`
-  changes), workspace and `/data` persist. Do not run `delete.sh` to "fix" an error.
+  instruction files are **not** live in the UI; rerun `./install.sh` after changes to
+  regenerate the snapshot and recreate `factory-ui` when changed. An unchanged rerun
+  keeps the existing `factory-ui` container. Member statuses poll live every 60
+  seconds and do not need a redeploy.
+- `factory-ui` has no host port, mounts only `.factory/ui:/ui-data:ro`, receives
+  `MEMBER_API_TOKEN` as backend-only env, and uses `GATEWAY_URL=http://factory-nginx`.
+  Never put secrets in UI inputs; responses and built assets must not contain tokens
+  or keys.
+- On success it exits `0` and prints the summary (gateway URL/routes/map path).
+- On failure: read the printed error/logs, fix the input, and **tell the user what
+  failed and what you propose to change**; get approval before re-running if the
+  change affects project decisions. Re-running is idempotent: unchanged containers
+  are kept; changed config/image/instruction/`PROJECT.md` content recreates affected
+  members (all members when `PROJECT.md` changes), workspace and `/data` persist. Do
+  not run `delete.sh` to "fix" an error.
 - Installer validation runs before Docker changes; missing/invalid inputs (including
   missing/empty/whitespace-only `PROJECT.md`) fail fast.
 
-## Step 8 — Verify installation
+---
 
-`install.sh` already checks that each member's health and authenticated status work
-through nginx, and that the UI is reachable at `GET /` and `GET /api/ui/config`
-through nginx. Still verify the actual status payload for every route and the UI:
+## Step 9 — Verify installation and review with the user
+
+`install.sh` already checks member health/authenticated status through nginx and UI
+reachability at `GET /` and `GET /api/ui/config`. Still verify the actual payloads:
 
 - Base URL: `http://127.0.0.1:9000`
-- UI: open `http://127.0.0.1:9000/` — the read-only **Flow** page (stage outline,
-  stage/member settings without secrets, provider, rendered `PROJECT.md`) and
-  **Members** page (`/members` — health/busy/current task/queue/flags and each
-  member's own effective agent markdown). If `flow.yaml` did not exist during the
-  first install, create it and rerun `./install.sh` to refresh the UI snapshot.
+- UI: open `http://127.0.0.1:9000/` — Flow page (stage outline, stage/member settings
+  without secrets, provider, rendered `PROJECT.md`, human vs member ownership) and
+  Members page (`/members` — health/busy/current task/queue/flags and each member's
+  own effective agent markdown).
 - Health (no auth): `GET /v1/<route>/health` → `200 {"ok":true}`
 - Status (auth required): `GET /v1/<route>/status` with header
-  `Authorization: Bearer <MEMBER_API_TOKEN>` (read the token from `.env`; do not print
-  it).
+  `Authorization: Bearer <MEMBER_API_TOKEN>` (read from `.env`; do not print it).
 
 For each member confirm in the status JSON:
 
 - `model_ready: true`; provider/model match the configuration;
 - `playwright_enabled` matches config, and when enabled `playwright_ready: true`
-  (if `playwright_ready: false`, inspect `docker logs --tail 100 factory-<route>` and
-  restart the container to retry startup, then re-check);
+  (if false, inspect `docker logs --tail 100 factory-<route>` and restart the
+  container to retry startup, then re-check);
 - `git_access` matches config.
 
-Also confirm the project description wiring:
+Also confirm project description wiring:
 
-- Every member container has `PROJECT.md` mounted read-only at `/var/project.md`
-  (same content as host `PROJECT.md`) and env `PROJECT_FILE=/var/project.md`.
-- Every member's staged `/data/pi-agent/AGENTS.md` contains its role instructions
-  followed by a blank line and the final line
+- every member container has `PROJECT.md` mounted read-only at `/var/project.md`
+  (same content as host `PROJECT.md`) and env `PROJECT_FILE=/var/project.md`;
+- every member's staged `/data/pi-agent/AGENTS.md` has its role instructions followed
+  by a blank line and the final line
   `Project details are available in /var/project.md`; `PROJECT.md` content is not
   embedded in `AGENTS.md`.
 
-If anything is wrong: inspect `docker logs --tail 100 factory-<route>` (never print
-secrets), fix the input, rerun `./install.sh` (and restart if needed), re-verify.
+If anything is wrong: inspect logs (never print secrets), explain the issue to the
+user, agree on the fix, rerun `./install.sh` (and restart if needed), and re-verify.
 
-Optional end-to-end check (ask the user first; uses provider tokens): submit one tiny
-task to one member, e.g. `POST /v1/<route>/tasks` with
+**Optional end-to-end check:** ask the user first (it uses provider tokens) before
+submitting one tiny task to one member — e.g. `POST /v1/<route>/tasks` with
 `{"message":"Reply with exactly OK. Do not modify files."}`, poll
-`GET /v1/<route>/tasks/<task_id>/wait?timeout=30` until terminal (`done` or `failed`),
-and check the result/final text. This confirms provider key + model end-to-end.
+`GET /v1/<route>/tasks/<task_id>/wait?timeout=30` until terminal, and check the
+result/final text. This confirms provider key + model end-to-end. Only do it with
+permission.
 
-## Step 9 — Create manager `AGENTS.md` and `flow.yaml`
+Report verification results to the user and get confirmation that installation looks
+correct before moving to manager setup.
+
+---
+
+## Step 10 — Discuss task tracking and create manager `AGENTS.md`
 
 The manager is a Pi session started from the runtime repo root; Pi auto-loads
-`AGENTS.md` there, reads `PROJECT.md` as the canonical project description/rules,
-and follows `flow.yaml` as the project workflow.
+`AGENTS.md` there, reads `PROJECT.md` as canonical project description/rules, and
+follows `flow.yaml` as the project workflow.
 
-1. Ask the user for the project goal and the idea → production flow if not already
-   known: stages, whether each stage is handled by the **human** or a **member**,
-   which member route handles each member stage, expected outputs, acceptance
-   criteria, approval gates, and failure/loop-back expectations. Mark ownership up
-   front: `owner: human` for decisions/manual work the user must do (the manager
-   must never assign these to a member), `owner: member` + `member: <route>` for
-   member-container work. Member routes must come from `members-map.yaml`.
-2. Copy `templates/flow.yaml` → `flow.yaml` in the runtime repo root and customize it:
-   - replace/remove example stages to match the project; keep stage `id` values unique;
-   - every stage must declare `owner: member` or `owner: human`;
-   - `owner: member` stages require `member` to be a route present in
-     `members-map.yaml`;
-   - `owner: human` stages must NOT have a `member` field; the manager handles them
-     by asking the user, never by submitting a member task;
-   - `gate: human` is a separate optional approval checkpoint after a stage and is
-     not ownership;
-   - fill `goal`, `instructions`, `inputs`, `outputs`, `acceptance`, `gate`, `next`,
-     and `on_failure`;
-   - remove example/template comments that do not apply.
-3. Rerun `./install.sh` after creating or changing `flow.yaml` (and after any
-   `PROJECT.md`/role instruction changes) to refresh the `.factory/ui/` snapshot so the
-   Flow page shows the stages. The UI never reloads these files live.
-4. Copy `templates/manager-AGENTS.md` → `AGENTS.md` in the runtime repo root and fill
-   every `CUSTOMIZE` section:
-   - project name and any manager-specific notes; keep `PROJECT.md` at the runtime
-     repo root as the canonical project description/rules source and do not duplicate
-     its contents in `AGENTS.md` (the manager reads `PROJECT.md` at runtime);
-   - member roster table (route, role/use-for, instruction file) from
-     `members-map.yaml` and the Step 4 instruction files;
-   - workflow/flow reference (the manager reads `flow.yaml` at runtime);
-   - task tracking: ask the user which tracker to use and how. Default suggestion is
-     GitHub Issues via `gh` (repo, labels, optional project board), with rules for
-     creating/updating/closing task items. Fill in the user's chosen tracker; if none
-     is configured, say to ask the user before tracking.
-   - Remove the template header comment and every `CUSTOMIZE` marker/placeholder; keep
-     the stable runtime/REST/safety sections. Do not put secrets in `AGENTS.md` or
-     `flow.yaml`. Ensure the **very last line** of `AGENTS.md` is exactly
-     `Project details are available in PROJECT.md` with no content after it.
-5. Validate: no `CUSTOMIZE`/`[CUSTOMIZE` placeholders remain in `AGENTS.md` or
-   `PROJECT.md`; `PROJECT.md` exists at the runtime repo root and is non-empty;
-   `AGENTS.md` ends with the exact final line
-   `Project details are available in PROJECT.md` (no trailing content after it);
-   every stage in `flow.yaml` has a valid `owner`; every `owner: member` route exists
-   in `members-map.yaml`; no `owner: human` stage has a `member`; all three files
-   (`PROJECT.md`, `AGENTS.md`, `flow.yaml`) are at the runtime repo root.
+**Discuss with the user first — ask which task tracker to use and how:** e.g. GitHub
+Issues via `gh` (repo, labels, optional project board) or another tracker. Ask for
+the exact repository/labels/board or instructions; do not assume or invent them.
+If they do not want tracking yet, record that and say the manager must ask before
+tracking.
 
-## Step 10 — Handoff and emergency stop
+Copy `templates/manager-AGENTS.md` → `AGENTS.md` in the runtime repo root and fill
+every `CUSTOMIZE` section from the user-approved plan; review the draft with the user
+before finalizing:
+
+- project name and manager-specific notes; keep `PROJECT.md` at the runtime repo root
+  as canonical project rules and do not duplicate its contents in `AGENTS.md` (the
+  manager reads `PROJECT.md` at runtime);
+- member roster table (route, role/use-for, instruction file) from
+  `members-map.yaml` and the Step 6 instruction files;
+- workflow/flow reference (the manager reads `flow.yaml` at runtime);
+- task tracking details from the user's choice above, with rules for
+  creating/updating/closing task items; if none is configured, instruct the manager
+  to ask the user before tracking;
+- Remove the template header comment and every `CUSTOMIZE` marker/placeholder; keep
+  the stable runtime/REST/safety sections. Do not put secrets in `AGENTS.md` or
+  `flow.yaml`. Ensure the **very last line** of `AGENTS.md` is exactly
+  `Project details are available in PROJECT.md` with no content after it.
+
+Validate before handoff:
+
+- no `CUSTOMIZE`/`[CUSTOMIZE` placeholders remain in `AGENTS.md` or `PROJECT.md`;
+- `PROJECT.md` exists at runtime repo root and is non-empty;
+- `AGENTS.md` ends with the exact final line
+  `Project details are available in PROJECT.md` (no trailing content after it);
+- every stage in `flow.yaml` has a valid `owner`; every `owner: member` route exists
+  in `members-map.yaml`; no `owner: human` stage has a `member`;
+- `PROJECT.md`, `AGENTS.md`, and `flow.yaml` are all at the runtime repo root.
+
+If you changed `flow.yaml` after install, rerun `./install.sh` so the UI snapshot
+updates (and mention this to the user). Ask the user to review/finalize `AGENTS.md`
+with you.
+
+---
+
+## Step 11 — Handoff and emergency stop
 
 - **Keep the runtime repo directory** (with `.factory/`, `members-map.yaml`, `.env`,
   `global_config.yaml`, `PROJECT.md`, instruction files, `AGENTS.md`, `flow.yaml`).
   Do not delete it.
-- Copy `stop.sh` somewhere convenient for emergency stops, e.g.:
+- With the user's confirmation, copy `stop.sh` somewhere convenient for emergency
+  stops, e.g.:
 
   ```bash
   cp stop.sh ~/factory-stop.sh
   chmod +x ~/factory-stop.sh
   ```
 
-  `stop.sh` works from anywhere (it finds containers by Docker labels) and stops nginx
-  first, then `factory-ui` and all members, gracefully, preserving all data and
-  containers (including `.factory/ui`). It is not a delete. Re-running `./install.sh`
-  from the runtime directory starts the existing containers again and preserves
-  workspace/data.
+  `stop.sh` works from anywhere (it finds containers by Docker labels) and stops
+  nginx first, then `factory-ui` and all members gracefully, preserving all data,
+  containers, and `.factory/ui`. It is not a delete. Re-running `./install.sh` from
+  the runtime directory starts existing containers again and preserves workspace/data.
 
-- Report to the user (without printing secrets):
+- Present the final handoff to the user (without printing secrets):
   - installation succeeded; gateway base URL `http://127.0.0.1:9000` and read-only UI
     at `http://127.0.0.1:9000/` (Flow and Members pages);
   - generated `members-map.yaml` path and configured route names;
-  - manager files `AGENTS.md`, `flow.yaml`, and `PROJECT.md` at the runtime repo root
-    (`PROJECT.md` is the canonical project description/rules source, also available
-    to members read-only at `/var/project.md`), and the configured task tracker;
+  - manager files `AGENTS.md`, `flow.yaml`, and `PROJECT.md` at runtime repo root
+    (`PROJECT.md` is canonical project rules and available to members read-only at
+    `/var/project.md`), and the configured task tracker;
   - start the manager Pi session from the runtime repo directory so `AGENTS.md` loads;
   - authenticated calls require `Authorization: Bearer <MEMBER_API_TOKEN>` from `.env`;
   - runtime directory path and emergency stop path;
   - how to update: edit config/instructions/`PROJECT.md`/`flow.yaml`/`.env` and rerun
     `./install.sh` (data preserved; UI snapshot/container refreshes only on rerun);
   - `./delete.sh` fully wipes managed containers (including `factory-ui`), `.factory/`
-    (including the `.factory/ui` snapshot), and `members-map.yaml` (do not run unless the
-    user explicitly asks); it preserves images such as `factory-ui:local`.
+    (including `.factory/ui`), and `members-map.yaml` — do not run unless the user
+    explicitly asks; it preserves images such as `factory-ui:local`.
