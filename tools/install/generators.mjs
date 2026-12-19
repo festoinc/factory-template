@@ -52,6 +52,13 @@ export function generateNginxConfig(members) {
     lines.push('    }');
     lines.push('');
   }
+  lines.push('    location /api/ui/ {');
+  lines.push('        proxy_pass http://factory-ui:3000;');
+  lines.push('    }');
+  lines.push('');
+  lines.push('    location / {');
+  lines.push('        proxy_pass http://factory-ui:3000;');
+  lines.push('    }');
   lines.push('}');
   lines.push('');
   return lines.join('\n');

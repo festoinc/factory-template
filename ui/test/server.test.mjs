@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, test } from 'node:test';
+
+import { createUiServer } from '../server/app.mjs';
+import { loadSnapshot } from '../server/snapshot.mjs';
+
+const tempDirs = [];
+const servers = [];
+
+function makeTempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function writeFile(root, relativePath, content) {
+  const filePath = path.join(root, relativePath);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content, 'utf8');
+}
+
+afterEach(async () => {
+  while (servers.length > 0) {
+    const item = servers.pop();
+    await item.close();
+  }
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop(), { recursive: true, force: true });
+  }
+});
+
+async function request(baseUrl, pathname, options = {}) {
+  const response = await fetch(`${baseUrl}${pathname}`, {
+    method: options.method || 'GET',
+    headers: options.headers,
+  });
+  const text = await response.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // Keep text only.
+  }
+  return { status: response.status, headers: response.headers, text, json };
+}
+
+async function createFixtureServer() {
+  const dataDir = makeTempDir('factory-ui-data-');
+  const distDir = makeTempDir('factory-ui-dist-');
+  const secretToken = 'super-secret-member-token';
+  const providerKey = 'super-secret-provider-key';
+  const gitKey = '-----BEGIN OPENSSH PRIVATE KEY-----secret';
+
+  writeFile(
+    dataDir,
+    'config.json',
+    JSON.stringify({
+      schemaVersion: 1,
+      provider: 'test-provider',
+      flow: {
+        name: 'demo-flow',
+        description: 'Demo description',
+        stages: [
+          {
+            id: 'discovery',
+            name: 'Discovery',
+            owner: 'member',
+            member: 'alpha',
+            goal: 'Find things',
+            instructions: 'Do discovery',
+            inputs: [],
+            outputs: ['docs/brief.md'],
+            acceptance: ['Brief exists'],
+            gate: 'auto',
+            next: 'review',
+            on_failure: 'stop',
+            git_ssh_key: 'SHOULD_BE_DROPPED',
+          },
+          {
+            id: 'review',
+            name: 'Review',
+            owner: 'human',
+            goal: 'Human review',
+            gate: 'human',
+            next: [{ when: "result.outcome == 'pass'", to: 'done' }],
+            on_failure: 'stop',
+          },
+        ],
+      },
+      members: [
+        {
+          route: 'alpha',
+          docker_name: 'factory-alpha',
+          base_path: '/v1/alpha',
+          model: 'model-alpha',
+          playwright: false,
+          git_access: false,
+          git_repo: null,
+          instruction_file: 'roles/alpha.md',
+          git_ssh_key: gitKey,
+          git_ssh_key_file: '/secret/key.pem',
+          provider_api_key: providerKey,
+          member_api_token: secretToken,
+        },
+        {
+          route: 'beta',
+          docker_name: 'factory-beta',
+          base_path: '/v1/beta',
+          model: 'model-beta',
+          playwright: true,
+          git_access: true,
+          git_repo: 'git@example.invalid/org/repo.git',
+          instruction_file: 'roles/beta.md',
+        },
+      ],
+    }),
+  );
+  writeFile(dataDir, 'PROJECT.md', '# Demo Project\n\nProject rules and description.\n');
+  writeFile(
+    dataDir,
+    'agents/alpha.md',
+    '# Alpha Role\n\nDo alpha work.\n\nProject details are available in /var/project.md\n',
+  );
+  writeFile(
+    dataDir,
+    'agents/beta.md',
+    '# Beta Role\n\nDo beta work.\n\nProject details are available in /var/project.md\n',
+  );
+  writeFile(dataDir, 'manifest.json', JSON.stringify({ schemaVersion: 1, snapshotHash: 'abc123' }));
+  writeFile(
+    distDir,
+    'index.html',
+    '<!doctype html><html><body><div id="root">UI</div><script src="/assets/app.js"></script></body></html>',
+  );
+  writeFile(distDir, 'assets/app.js', 'console.log("ui");');
+  writeFile(distDir, 'assets/app.css', 'body { color: black; }');
+
+  const snapshot = loadSnapshot(dataDir);
+  const fakePoller = {
+    getStatusSnapshot() {
+      return {
+        lastUpdated: '2025-01-02T03:04:05.000Z',
+        poll: {
+          intervalMs: 60000,
+          inFlight: false,
+          lastStartedAt: '2025-01-02T03:04:00.000Z',
+          lastCompletedAt: '2025-01-02T03:04:05.000Z',
+          lastError: null,
+        },
+        members: [{ route: 'alpha', health: 'healthy', reachable: true }],
+      };
+    },
+  };
+  const app = createUiServer({
+    snapshot,
+    poller: fakePoller,
+    distDir,
+    host: '127.0.0.1',
+    port: 0,
+    logger: { error() {} },
+  });
+  const listening = await app.listen();
+  servers.push(app);
+  return {
+    baseUrl: listening.url,
+    secretToken,
+    providerKey,
+    gitKey,
+    snapshot,
+  };
+}
+
+test('snapshot loader serves sanitized configuration and per-member agents', async () => {
+  const fixture = await createFixtureServer();
+  const configResponse = await request(fixture.baseUrl, '/api/ui/config');
+  assert.equal(configResponse.status, 200);
+  const config = configResponse.json;
+  assert.equal(config.provider, 'test-provider');
+  assert.match(config.projectMarkdown, /Project rules and description/);
+  assert.equal(config.flow.stages.length, 2);
+  assert.equal(config.flow.stages[0].owner, 'member');
+  assert.equal(config.flow.stages[1].owner, 'human');
+  assert.equal(config.flow.stages[0].git_ssh_key, undefined);
+  assert.equal(config.members.length, 2);
+  assert.deepEqual(
+    Object.keys(config.members[0]).sort(),
+    [
+      'base_path',
+      'docker_name',
+      'git_access',
+      'git_repo',
+      'instruction_file',
+      'model',
+      'playwright',
+      'route',
+    ].sort(),
+  );
+
+  const configText = JSON.stringify(config);
+  assert.ok(!configText.includes(fixture.secretToken));
+  assert.ok(!configText.includes(fixture.providerKey));
+  assert.ok(!configText.includes(fixture.gitKey));
+  assert.ok(!configText.includes('/secret/key.pem'));
+  assert.ok(!configText.includes('SHOULD_BE_DROPPED'));
+
+  const health = await request(fixture.baseUrl, '/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.json.ok, true);
+  assert.ok(!health.text.includes(fixture.secretToken));
+
+  const status = await request(fixture.baseUrl, '/api/ui/status');
+  assert.equal(status.status, 200);
+  assert.equal(status.json.lastUpdated, '2025-01-02T03:04:05.000Z');
+  assert.equal(status.json.members[0].route, 'alpha');
+
+  const alphaAgents = await request(fixture.baseUrl, '/api/ui/members/alpha/agents');
+  assert.equal(alphaAgents.status, 200);
+  assert.equal(alphaAgents.json.route, 'alpha');
+  assert.match(alphaAgents.json.content, /# Alpha Role/);
+  assert.match(alphaAgents.json.content, /Project details are available in \/var\/project\.md/);
+  assert.ok(!alphaAgents.json.content.includes('Beta Role'));
+
+  const betaAgents = await request(fixture.baseUrl, '/api/ui/members/beta/agents');
+  assert.equal(betaAgents.status, 200);
+  assert.match(betaAgents.json.content, /# Beta Role/);
+  assert.ok(!betaAgents.json.content.includes('Alpha Role'));
+
+  const unknownAgents = await request(fixture.baseUrl, '/api/ui/members/unknown/agents');
+  assert.equal(unknownAgents.status, 404);
+  const encodedSlash = await request(fixture.baseUrl, '/api/ui/members/alpha%2Fbeta/agents');
+  assert.equal(encodedSlash.status, 404);
+});
+
+test('server is read-only and serves built static assets with SPA fallback', async () => {
+  const fixture = await createFixtureServer();
+
+  const root = await request(fixture.baseUrl, '/');
+  assert.equal(root.status, 200);
+  assert.match(root.text, /id="root"/);
+  const membersRoute = await request(fixture.baseUrl, '/members');
+  assert.equal(membersRoute.status, 200);
+  assert.match(membersRoute.text, /id="root"/);
+  const asset = await request(fixture.baseUrl, '/assets/app.js');
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers.get('content-type'), /javascript/);
+  assert.equal(asset.text, 'console.log("ui");');
+  const missingAsset = await request(fixture.baseUrl, '/assets/missing.js');
+  assert.equal(missingAsset.status, 404);
+
+  const postConfig = await request(fixture.baseUrl, '/api/ui/config', { method: 'POST' });
+  assert.equal(postConfig.status, 405);
+  assert.equal(postConfig.headers.get('allow'), 'GET, HEAD');
+  const deleteAgents = await request(fixture.baseUrl, '/api/ui/members/alpha/agents', {
+    method: 'DELETE',
+  });
+  assert.equal(deleteAgents.status, 405);
+  const putStatus = await request(fixture.baseUrl, '/api/ui/status', { method: 'PUT' });
+  assert.equal(putStatus.status, 405);
+  const unknownApi = await request(fixture.baseUrl, '/api/ui/unknown');
+  assert.equal(unknownApi.status, 404);
+  const unknownApiPost = await request(fixture.baseUrl, '/api/ui/unknown', { method: 'POST' });
+  assert.equal(unknownApiPost.status, 405);
+});
+
+test('snapshot loader rejects missing snapshot config clearly', () => {
+  const dir = makeTempDir('factory-ui-empty-');
+  assert.throws(() => loadSnapshot(dir), /config\.json/);
+});

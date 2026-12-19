@@ -7,3 +7,10 @@ members-map.yaml
 
 # Installer Node dependencies
 tools/install/node_modules/
+
+# UI build artifacts / dependencies (keep source)
+ui/node_modules/
+ui/dist/
+ui/.vite/
+ui/coverage/
+ui/*.tsbuildinfo

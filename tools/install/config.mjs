@@ -391,6 +391,9 @@ export function loadAndValidateInputs(repoRoot) {
     provider,
     providerApiKey: env.providerApiKey,
     memberApiToken: env.memberApiToken,
+    projectPath: project.projectPath,
+    projectContent: project.content,
+    projectSha256: project.digest,
     members,
     secrets,
   };
@@ -417,6 +420,36 @@ export function computeNginxSpecHash({ image, configContent, configPath, portBin
     configPath,
     portBind,
     network,
+  };
+  return sha256(stableStringify(payload));
+}
+
+export function computeUiSpecHash({
+  imageId,
+  snapshotHash,
+  network,
+  containerName,
+  gatewayUrl,
+  dataDir,
+  mountSource,
+  mountTarget,
+  mountMode,
+  port,
+  token,
+}) {
+  const payload = {
+    kind: 'ui',
+    imageId,
+    snapshotHash,
+    network,
+    containerName,
+    gatewayUrl,
+    dataDir,
+    mountSource,
+    mountTarget,
+    mountMode,
+    port,
+    tokenSha256: sha256(typeof token === 'string' ? token : ''),
   };
   return sha256(stableStringify(payload));
 }

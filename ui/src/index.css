@@ -1,0 +1,123 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 222.2 84% 4.9%;
+    --card: 0 0% 100%;
+    --card-foreground: 222.2 84% 4.9%;
+    --primary: 221.2 83.2% 53.3%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 210 40% 96.1%;
+    --secondary-foreground: 222.2 47.4% 11.2%;
+    --muted: 210 40% 96.1%;
+    --muted-foreground: 215.4 16.3% 46.9%;
+    --accent: 210 40% 96.1%;
+    --accent-foreground: 222.2 47.4% 11.2%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 214.3 31.8% 91.4%;
+    --input: 214.3 31.8% 91.4%;
+    --ring: 221.2 83.2% 53.3%;
+    --radius: 0.5rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html {
+    @apply scroll-smooth;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "Helvetica Neue", Arial, sans-serif;
+  }
+}
+
+.markdown {
+  @apply text-sm leading-6 text-foreground;
+}
+
+.markdown > *:first-child {
+  @apply mt-0;
+}
+
+.markdown > *:last-child {
+  @apply mb-0;
+}
+
+.markdown h1 {
+  @apply mb-3 mt-5 text-2xl font-bold tracking-tight;
+}
+
+.markdown h2 {
+  @apply mb-2 mt-5 text-xl font-semibold tracking-tight;
+}
+
+.markdown h3 {
+  @apply mb-2 mt-4 text-base font-semibold;
+}
+
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  @apply mb-2 mt-3 text-sm font-semibold;
+}
+
+.markdown p {
+  @apply my-2 whitespace-pre-wrap;
+}
+
+.markdown ul {
+  @apply my-2 list-disc space-y-1 pl-5;
+}
+
+.markdown ol {
+  @apply my-2 list-decimal space-y-1 pl-5;
+}
+
+.markdown li > p {
+  @apply my-1;
+}
+
+.markdown a {
+  @apply font-medium text-primary underline underline-offset-4;
+}
+
+.markdown code {
+  @apply rounded bg-muted px-1.5 py-0.5 font-mono text-xs;
+}
+
+.markdown pre {
+  @apply my-3 overflow-x-auto rounded-md border bg-muted p-3 text-xs;
+}
+
+.markdown pre code {
+  @apply bg-transparent p-0;
+}
+
+.markdown blockquote {
+  @apply my-3 border-l-4 border-border pl-4 text-muted-foreground;
+}
+
+.markdown table {
+  @apply my-3 w-full border-collapse text-sm;
+}
+
+.markdown th,
+.markdown td {
+  @apply border px-2 py-1 text-left align-top;
+}
+
+.markdown th {
+  @apply bg-muted font-semibold;
+}
+
+.markdown hr {
+  @apply my-4 border-border;
+}

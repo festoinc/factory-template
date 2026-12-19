@@ -112,8 +112,9 @@ stop_managed_role() {
   done <<< "$ids"
 }
 
-# Stop nginx first so no new requests are routed, then all member containers.
+# Stop nginx first so no new requests are routed, then UI and all member containers.
 stop_managed_role "nginx"
+stop_managed_role "ui"
 stop_managed_role "member"
 
 # Remove every managed container, running or stopped, including anonymous volumes.
@@ -196,7 +197,7 @@ else
   log "  Deleted paths: none"
 fi
 log "  Preserved inputs: .env, global_config.yaml, instruction/role files, rest of repo"
-log "  Preserved images: team-member:local, nginx:1.27-alpine (and unrelated Docker resources)"
+log "  Preserved images: team-member:local, factory-ui:local, nginx:1.27-alpine (and unrelated Docker resources)"
 
 FAILURES=0
 if [[ "$STOP_LIST_ERRORS" -gt 0 || "$NETWORK_FAILED" -gt 0 || "$DELETE_FAILED" -gt 0 ]]; then

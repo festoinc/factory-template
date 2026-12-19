@@ -67,6 +67,47 @@ export async function waitForDockerHealth(docker, members, timeoutMs = 300000) {
   }
 }
 
+export async function waitForContainerDockerHealth(
+  docker,
+  { container, label = 'Container' },
+  timeoutMs = 300000,
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const info = docker.inspectContainer(container);
+    if (!info) {
+      throw new HealthError(
+        `${label}: container ${container} disappeared while waiting for health`,
+        { uiFailure: label === 'UI' },
+      );
+    }
+    const state = info.State || {};
+    const running = state.Running === true;
+    const status = state.Status || 'unknown';
+    const health = (state.Health && state.Health.Status) || 'none';
+    if (!running) {
+      throw new HealthError(
+        `${label}: container ${container} is not running (status: ${status})`,
+        { uiFailure: label === 'UI' },
+      );
+    }
+    if (health === 'healthy') return;
+    if (health === 'unhealthy') {
+      throw new HealthError(
+        `${label}: container ${container} reported Docker health "unhealthy"`,
+        { uiFailure: label === 'UI' },
+      );
+    }
+    if (Date.now() >= deadline) {
+      throw new HealthError(
+        `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for Docker health of ${label.toLowerCase()} container ${container}`,
+        { uiFailure: label === 'UI' },
+      );
+    }
+    await sleep(1000);
+  }
+}
+
 async function waitForExpectedResponse({
   url,
   options,
@@ -111,6 +152,66 @@ function validateHealthBody(body) {
   } catch {
     return `expected JSON {"ok":true}, got ${shortBody(body)}`;
   }
+}
+
+function makeUiRootValidator(forbiddenValues = []) {
+  return (body) => {
+    if (!body || body.trim().length === 0) return 'expected non-empty UI HTML body';
+    for (const value of forbiddenValues) {
+      if (typeof value === 'string' && value.length > 0 && body.includes(value)) {
+        return 'UI root response contains a forbidden secret value';
+      }
+    }
+    return null;
+  };
+}
+
+function makeUiConfigValidator(forbiddenValues = []) {
+  return (body) => {
+    let parsed;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return `expected JSON config response, got ${shortBody(body)}`;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return 'expected JSON object from /api/ui/config';
+    }
+    if (!('provider' in parsed) || !Array.isArray(parsed.members)) {
+      return 'config response is missing provider or members';
+    }
+    for (const value of forbiddenValues) {
+      if (typeof value === 'string' && value.length > 0 && body.includes(value)) {
+        return 'config response contains a forbidden secret value';
+      }
+    }
+    return null;
+  };
+}
+
+export async function checkUiHealth({
+  baseUrl,
+  timeoutMs = 60000,
+  forbiddenValues = [],
+}) {
+  await waitForExpectedResponse({
+    url: `${baseUrl}/`,
+    options: { method: 'GET' },
+    expectedStatus: 200,
+    label: 'GET / through nginx (UI)',
+    timeoutMs,
+    validateBody: makeUiRootValidator(forbiddenValues),
+    details: { uiFailure: true },
+  });
+  await waitForExpectedResponse({
+    url: `${baseUrl}/api/ui/config`,
+    options: { method: 'GET' },
+    expectedStatus: 200,
+    label: 'GET /api/ui/config through nginx (UI)',
+    timeoutMs,
+    validateBody: makeUiConfigValidator(forbiddenValues),
+    details: { uiFailure: true },
+  });
 }
 
 export async function checkGatewayHealth({

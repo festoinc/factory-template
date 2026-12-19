@@ -18,7 +18,8 @@ Follow these steps in order. See `README.md` for script details.
   and `flow.yaml`. Do not delete or move it after install. (You can clone additional
   copies elsewhere, but not the runtime copy.)
 - One factory per Docker host: fixed container names (`factory-nginx`,
-  `factory-<route>`), network `factory-net`, and port `127.0.0.1:9000`.
+  `factory-ui`, `factory-<route>`), network `factory-net`, and port
+  `127.0.0.1:9000`.
 - Never touch unrelated Docker containers/networks/images or run `docker system prune`.
 - Do not hand-edit generated `members-map.yaml` or `.factory/nginx/members.conf`; edit
   inputs (`global_config.yaml` / `PROJECT.md` / instruction files / `.env`) and re-run
@@ -168,11 +169,24 @@ Rules:
 ```
 
 - Run with a generous timeout: first run installs host-side installer deps (`npm ci`),
-  builds `team-member:local` from `docker/team-member`, pulls nginx/base image layers,
-  creates `.factory/members/<route>/{workspace,data}`, the `factory-net` network,
-  member containers, and `factory-nginx`, then waits for health. Members with
-  `playwright: true` may download Chromium at startup; first install can take several
-  minutes. Do not kill it prematurely.
+  builds `team-member:local` from `docker/team-member` and `factory-ui:local` from
+  `ui/`, pulls nginx/base image layers, creates
+  `.factory/members/<route>/{workspace,data}`, the `factory-net` network, member
+  containers, the read-only UI snapshot `.factory/ui/`, `factory-ui`, and
+  `factory-nginx`, then waits for health. Members with `playwright: true` may download
+  Chromium at startup; first install can take several minutes. Do not kill it
+  prematurely.
+- UI snapshot/redeploy rule: `factory-ui` reads `.factory/ui/` (sanitized flow,
+  `PROJECT.md`, member metadata/settings, per-member effective `AGENTS.md`) at
+  startup only. Changes to `flow.yaml`, `PROJECT.md`, `global_config.yaml`, or role
+  instruction files are **not** live in the UI; rerun `./install.sh` to regenerate the
+  snapshot and recreate `factory-ui` when its snapshot or image changed. An unchanged
+  rerun keeps the existing `factory-ui` container. Member status is polled live every
+  60 seconds through nginx and does not need a redeploy.
+- The `factory-ui` container has no host port, mounts only `.factory/ui:/ui-data:ro`,
+  receives `MEMBER_API_TOKEN` as backend-only env, and uses
+  `GATEWAY_URL=http://factory-nginx`. Never put secrets in UI inputs; responses and
+  built assets must not contain tokens or keys.
 - It must exit `0` and print the success summary (gateway URL/routes/map path).
 - On failure: read the printed error/logs, fix `.env`, `global_config.yaml`,
   `PROJECT.md`, or instruction files, then rerun `./install.sh`. Re-running is
@@ -185,9 +199,15 @@ Rules:
 ## Step 8 — Verify installation
 
 `install.sh` already checks that each member's health and authenticated status work
-through nginx. Still verify the actual status payload for every route:
+through nginx, and that the UI is reachable at `GET /` and `GET /api/ui/config`
+through nginx. Still verify the actual status payload for every route and the UI:
 
 - Base URL: `http://127.0.0.1:9000`
+- UI: open `http://127.0.0.1:9000/` — the read-only **Flow** page (stage outline,
+  stage/member settings without secrets, provider, rendered `PROJECT.md`) and
+  **Members** page (`/members` — health/busy/current task/queue/flags and each
+  member's own effective agent markdown). If `flow.yaml` did not exist during the
+  first install, create it and rerun `./install.sh` to refresh the UI snapshot.
 - Health (no auth): `GET /v1/<route>/health` → `200 {"ok":true}`
 - Status (auth required): `GET /v1/<route>/status` with header
   `Authorization: Bearer <MEMBER_API_TOKEN>` (read the token from `.env`; do not print
@@ -244,7 +264,10 @@ and follows `flow.yaml` as the project workflow.
    - fill `goal`, `instructions`, `inputs`, `outputs`, `acceptance`, `gate`, `next`,
      and `on_failure`;
    - remove example/template comments that do not apply.
-3. Copy `templates/manager-AGENTS.md` → `AGENTS.md` in the runtime repo root and fill
+3. Rerun `./install.sh` after creating or changing `flow.yaml` (and after any
+   `PROJECT.md`/role instruction changes) to refresh the `.factory/ui/` snapshot so the
+   Flow page shows the stages. The UI never reloads these files live.
+4. Copy `templates/manager-AGENTS.md` → `AGENTS.md` in the runtime repo root and fill
    every `CUSTOMIZE` section:
    - project name and any manager-specific notes; keep `PROJECT.md` at the runtime
      repo root as the canonical project description/rules source and do not duplicate
@@ -260,7 +283,7 @@ and follows `flow.yaml` as the project workflow.
      the stable runtime/REST/safety sections. Do not put secrets in `AGENTS.md` or
      `flow.yaml`. Ensure the **very last line** of `AGENTS.md` is exactly
      `Project details are available in PROJECT.md` with no content after it.
-4. Validate: no `CUSTOMIZE`/`[CUSTOMIZE` placeholders remain in `AGENTS.md` or
+5. Validate: no `CUSTOMIZE`/`[CUSTOMIZE` placeholders remain in `AGENTS.md` or
    `PROJECT.md`; `PROJECT.md` exists at the runtime repo root and is non-empty;
    `AGENTS.md` ends with the exact final line
    `Project details are available in PROJECT.md` (no trailing content after it);
@@ -281,12 +304,14 @@ and follows `flow.yaml` as the project workflow.
   ```
 
   `stop.sh` works from anywhere (it finds containers by Docker labels) and stops nginx
-  first, then all members, gracefully, preserving all data and containers. It is not a
-  delete. Re-running `./install.sh` from the runtime directory starts the existing
-  containers again and preserves workspace/data.
+  first, then `factory-ui` and all members, gracefully, preserving all data and
+  containers (including `.factory/ui`). It is not a delete. Re-running `./install.sh`
+  from the runtime directory starts the existing containers again and preserves
+  workspace/data.
 
 - Report to the user (without printing secrets):
-  - installation succeeded; gateway base URL `http://127.0.0.1:9000`;
+  - installation succeeded; gateway base URL `http://127.0.0.1:9000` and read-only UI
+    at `http://127.0.0.1:9000/` (Flow and Members pages);
   - generated `members-map.yaml` path and configured route names;
   - manager files `AGENTS.md`, `flow.yaml`, and `PROJECT.md` at the runtime repo root
     (`PROJECT.md` is the canonical project description/rules source, also available
@@ -294,7 +319,8 @@ and follows `flow.yaml` as the project workflow.
   - start the manager Pi session from the runtime repo directory so `AGENTS.md` loads;
   - authenticated calls require `Authorization: Bearer <MEMBER_API_TOKEN>` from `.env`;
   - runtime directory path and emergency stop path;
-  - how to update: edit config/instructions/`PROJECT.md`/`.env` and rerun
-    `./install.sh` (data preserved);
-  - `./delete.sh` fully wipes managed containers, `.factory/`, and `members-map.yaml`
-    (do not run unless the user explicitly asks).
+  - how to update: edit config/instructions/`PROJECT.md`/`flow.yaml`/`.env` and rerun
+    `./install.sh` (data preserved; UI snapshot/container refreshes only on rerun);
+  - `./delete.sh` fully wipes managed containers (including `factory-ui`), `.factory/`
+    (including the `.factory/ui` snapshot), and `members-map.yaml` (do not run unless the
+    user explicitly asks); it preserves images such as `factory-ui:local`.

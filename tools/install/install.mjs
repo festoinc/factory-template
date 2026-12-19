@@ -6,13 +6,24 @@ import { writeFileAtomic } from './atomic.mjs';
 import {
   computeMemberSpecHash,
   computeNginxSpecHash,
+  computeUiSpecHash,
   loadAndValidateInputs,
 } from './config.mjs';
 import { DockerClient } from './docker.mjs';
 import { DockerError, InstallError } from './errors.mjs';
 import { generateMembersMapYaml, generateNginxConfig } from './generators.mjs';
-import { checkGatewayHealth, waitForDockerHealth } from './health.mjs';
+import {
+  checkGatewayHealth,
+  checkUiHealth,
+  waitForContainerDockerHealth,
+  waitForDockerHealth,
+} from './health.mjs';
 import { redact } from './redact.mjs';
+import {
+  buildUiSnapshot,
+  loadFlowDefinition,
+  writeUiSnapshot,
+} from './ui.mjs';
 
 const NGINX_IMAGE = 'nginx:1.27-alpine';
 const NGINX_CONTAINER = 'factory-nginx';
@@ -20,6 +31,11 @@ const NGINX_PORT_BIND = '127.0.0.1:9000:80';
 const GATEWAY_URL = 'http://127.0.0.1:9000';
 const NETWORK = 'factory-net';
 const MEMBER_IMAGE = 'team-member:local';
+const UI_IMAGE = 'factory-ui:local';
+const UI_CONTAINER = 'factory-ui';
+const UI_PORT = 3000;
+const UI_DATA_DIR = '/ui-data';
+const UI_GATEWAY_URL = 'http://factory-nginx';
 
 function log(message) {
   console.log(`[install] ${message}`);
@@ -215,7 +231,105 @@ function reconcileNginx(docker, configPath, configContent) {
   log(`Nginx: created ${NGINX_CONTAINER}`);
 }
 
-function printDiagnostics(docker, inputs, nginxConfigPath, route) {
+function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDir, memberApiToken }) {
+  const args = [
+    '--name',
+    UI_CONTAINER,
+    '--network',
+    NETWORK,
+    '--restart',
+    'unless-stopped',
+    '--label',
+    'factory.managed=true',
+    '--label',
+    'factory.role=ui',
+    '--label',
+    `factory.spec-hash=${specHash}`,
+    '--label',
+    `factory.image=${imageId}`,
+    '--label',
+    `factory.snapshot-hash=${snapshotHash}`,
+    '-v',
+    `${snapshotDir}:${UI_DATA_DIR}:ro`,
+    '-e',
+    'MEMBER_API_TOKEN',
+    '-e',
+    `GATEWAY_URL=${UI_GATEWAY_URL}`,
+    '-e',
+    `UI_DATA_DIR=${UI_DATA_DIR}`,
+    '-e',
+    `PORT=${UI_PORT}`,
+    UI_IMAGE,
+  ];
+  docker.runDetached(args, { MEMBER_API_TOKEN: memberApiToken });
+  log(`UI: created ${UI_CONTAINER}`);
+}
+
+function reconcileUi(
+  docker,
+  { imageId, snapshotHash, snapshotDir, memberApiToken },
+) {
+  const specHash = computeUiSpecHash({
+    imageId,
+    snapshotHash,
+    network: NETWORK,
+    containerName: UI_CONTAINER,
+    gatewayUrl: UI_GATEWAY_URL,
+    dataDir: UI_DATA_DIR,
+    mountSource: snapshotDir,
+    mountTarget: UI_DATA_DIR,
+    mountMode: 'ro',
+    port: UI_PORT,
+    token: memberApiToken,
+  });
+
+  const existing = docker.inspectContainer(UI_CONTAINER);
+  if (existing) {
+    const labels = (existing.Config && existing.Config.Labels) || {};
+    if (
+      labels['factory.managed'] !== 'true' ||
+      labels['factory.role'] !== 'ui'
+    ) {
+      throw new InstallError(
+        `Container name conflict: ${UI_CONTAINER} already exists but is not the UI container managed by this installer. Remove or rename it before running install.sh.`,
+      );
+    }
+
+    const sameSpec =
+      labels['factory.spec-hash'] === specHash &&
+      existing.Image === imageId &&
+      labels['factory.snapshot-hash'] === snapshotHash;
+    if (sameSpec) {
+      if (existing.State && existing.State.Running === true) {
+        log(`UI: unchanged (${UI_CONTAINER})`);
+      } else {
+        docker.startContainer(UI_CONTAINER);
+        log(`UI: started existing container ${UI_CONTAINER}`);
+      }
+    } else {
+      log(`UI: recreating ${UI_CONTAINER} (snapshot, config, or image changed)`);
+      docker.removeContainer(UI_CONTAINER);
+      createUiContainer(docker, {
+        specHash,
+        imageId,
+        snapshotHash,
+        snapshotDir,
+        memberApiToken,
+      });
+    }
+  } else {
+    createUiContainer(docker, {
+      specHash,
+      imageId,
+      snapshotHash,
+      snapshotDir,
+      memberApiToken,
+    });
+  }
+  return specHash;
+}
+
+function printDiagnostics(docker, inputs, nginxConfigPath, route, includeUi = false) {
   logError('--- diagnostics ---');
   const member = route
     ? inputs.members.find((entry) => entry.route === route)
@@ -250,6 +364,32 @@ function printDiagnostics(docker, inputs, nginxConfigPath, route) {
     }
   }
 
+  if (includeUi) {
+    try {
+      const info = docker.inspectContainer(UI_CONTAINER);
+      if (!info) {
+        logError(`ui ${UI_CONTAINER}: container not found`);
+      } else {
+        const state = info.State || {};
+        const health = state.Health || {};
+        logError(
+          `ui ${UI_CONTAINER}: status=${state.Status || 'unknown'} running=${state.Running} health=${health.Status || 'none'}`,
+        );
+        if (health.Log && health.Log.length > 0) {
+          const last = health.Log[health.Log.length - 1];
+          if (last && last.Output) {
+            logError(`ui health check output: ${redact(last.Output.trim())}`);
+          }
+        }
+      }
+      const uiLogs = docker.logsTail(UI_CONTAINER, 200);
+      logError(`--- last logs: ${UI_CONTAINER} ---`);
+      logError(uiLogs === null ? '(no logs available)' : uiLogs || '(empty)');
+    } catch (err) {
+      logError(`unable to read logs for ${UI_CONTAINER}: ${redact(err.message)}`);
+    }
+  }
+
   try {
     const nginxLogs = docker.logsTail(NGINX_CONTAINER, 200);
     logError(`--- last logs: ${NGINX_CONTAINER} ---`);
@@ -274,6 +414,8 @@ function printSuccess(inputs, imageId, membersMapPath) {
   log(`Image: ${MEMBER_IMAGE} (${imageId})`);
   log(`Members map: ${membersMapPath}`);
   log(`Nginx container: ${NGINX_CONTAINER} (${NGINX_IMAGE}, bound to ${NGINX_PORT_BIND})`);
+  log(`UI: ${GATEWAY_URL}/ (Flow and Members pages, read-only; container ${UI_CONTAINER}, image ${UI_IMAGE})`);
+  log(`UI snapshot: ${path.join(inputs.repoRoot, '.factory', 'ui')} (mounted read-only at ${UI_DATA_DIR}; rerun install.sh to refresh)`);
   log('Routes:');
   for (const member of inputs.members) {
     log(`  ${member.route} -> ${GATEWAY_URL}/v1/${member.route}/ -> ${member.name}`);
@@ -293,18 +435,27 @@ async function main() {
     'FACTORY_INSTALL_HTTP_HEALTH_TIMEOUT_MS',
     60000,
   );
+  const uiHealthTimeoutMs = timeoutFromEnv(
+    'FACTORY_INSTALL_UI_HEALTH_TIMEOUT_MS',
+    dockerHealthTimeoutMs,
+  );
 
   let inputs = null;
   let docker = null;
   let filesWritten = false;
+  let uiStarted = false;
 
   try {
     inputs = loadAndValidateInputs(repoRoot);
+    const flowDefinition = loadFlowDefinition(repoRoot);
     log(
       `Validated .env and global_config.yaml: provider=${inputs.provider}, members=${inputs.members
         .map((member) => member.route)
         .join(', ')}`,
     );
+    if (!flowDefinition.present) {
+      log('No flow.yaml found; UI flow snapshot will contain no stages until it is created');
+    }
 
     docker = new DockerClient();
     const dockerVersion = docker.info();
@@ -325,6 +476,32 @@ async function main() {
 
     log('Waiting for member containers to become Docker-healthy');
     await waitForDockerHealth(docker, inputs.members, dockerHealthTimeoutMs);
+
+    uiStarted = true;
+    log(`Building ${UI_IMAGE} from ui`);
+    docker.buildImage(UI_IMAGE, path.join(repoRoot, 'ui'));
+    const uiImageId = docker.imageId(UI_IMAGE);
+    log(`Built ${UI_IMAGE} (${uiImageId})`);
+
+    const uiSnapshot = buildUiSnapshot(inputs, flowDefinition);
+    const uiSnapshotDir = writeUiSnapshot(repoRoot, uiSnapshot);
+    log(
+      `Wrote UI snapshot at ${uiSnapshotDir} (${uiSnapshot.snapshotHash.slice(0, 12)})`,
+    );
+
+    reconcileUi(docker, {
+      imageId: uiImageId,
+      snapshotHash: uiSnapshot.snapshotHash,
+      snapshotDir: uiSnapshotDir,
+      memberApiToken: inputs.memberApiToken,
+    });
+
+    log('Waiting for UI container to become Docker-healthy');
+    await waitForContainerDockerHealth(
+      docker,
+      { container: UI_CONTAINER, label: 'UI' },
+      uiHealthTimeoutMs,
+    );
 
     const membersMapContent = generateMembersMapYaml(inputs);
     const nginxConfigContent = generateNginxConfig(inputs.members);
@@ -352,6 +529,14 @@ async function main() {
     });
     log('All members healthy through nginx; Authorization header pass-through verified');
 
+    log('Checking UI health and snapshot through nginx');
+    await checkUiHealth({
+      baseUrl: GATEWAY_URL,
+      timeoutMs: httpHealthTimeoutMs,
+      forbiddenValues: inputs.secrets,
+    });
+    log('UI reachable through nginx (GET / and GET /api/ui/config returned 200)');
+
     printSuccess(inputs, imageId, membersMapPath);
   } catch (err) {
     const message = redact(err && err.message ? err.message : String(err));
@@ -360,8 +545,14 @@ async function main() {
       const stack = redact(err && err.stack ? err.stack : '');
       if (stack) logError(stack);
     }
-    if (docker && inputs && (err.route || filesWritten)) {
-      printDiagnostics(docker, inputs, nginxConfigPath, err.route);
+    if (docker && inputs && (err.route || filesWritten || uiStarted || err.uiFailure)) {
+      printDiagnostics(
+        docker,
+        inputs,
+        nginxConfigPath,
+        err.route,
+        uiStarted || err.uiFailure === true,
+      );
     }
     process.exitCode = 1;
   }

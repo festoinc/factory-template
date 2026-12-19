@@ -1,7 +1,8 @@
 # Local Agent Factory
 
-Phase 1 provides the team-member container image under `docker/team-member/`.
-Phase 3 adds the idempotent local installer.
+The team-member container image lives under `docker/team-member/` and the local
+installer lives under `tools/install/`. A read-only local dashboard (`factory-ui`,
+source in `ui/`) is served through nginx at `http://127.0.0.1:9000/`.
 
 ## Install
 
@@ -20,10 +21,11 @@ fill in the project description/rules, and remove template instructions and
 placeholders before installing. It must be a non-empty regular file and must not
 contain secrets. `install.sh` validates `.env`, `global_config.yaml`, and
 `PROJECT.md`, builds `team-member:local` locally from `docker/team-member`,
-reconciles one `factory-<route>` container per member and `factory-nginx` on
-`factory-net`, regenerates `members-map.yaml` and `.factory/nginx/members.conf`
-atomically, then verifies health and Bearer-token pass-through through nginx at
-`http://127.0.0.1:9000`.
+builds `factory-ui:local` from `ui/`, writes the sanitized UI snapshot under
+`.factory/ui/`, reconciles one `factory-<route>` container per member plus
+`factory-ui` and `factory-nginx` on `factory-net`, regenerates `members-map.yaml`
+and `.factory/nginx/members.conf` atomically, then verifies member health,
+Bearer-token pass-through, and UI health through nginx at `http://127.0.0.1:9000`.
 
 - `.env` must define non-empty `PROVIDER_API_KEY` and `MEMBER_API_TOKEN`.
 - `PROJECT.md` must exist, be a regular non-empty file (whitespace-only is
@@ -54,6 +56,35 @@ atomically, then verifies health and Bearer-token pass-through through nginx at
 Install validation and reconciliation are idempotent. See Delete below for full
 teardown.
 
+## UI
+
+Open `http://127.0.0.1:9000/` after install for the read-only local dashboard:
+
+- **Flow** (`/`): vertical outline of `flow.yaml` stages with all stage settings,
+owner badges, conditional transitions, member settings (without SSH keys/paths or
+other secrets), human-owned markers, global provider, and rendered `PROJECT.md`.
+- **Members** (`/members`): all configured members with health
+(`healthy`/`degraded`/`unreachable`), busy/idle, current task details, queue
+counts/flags, and each member's own effective `AGENTS.md` (role instructions plus
+the `Project details are available in /var/project.md` pointer).
+
+The UI is view-only (no task/member actions or mutation endpoints) and has no login;
+nginx exposes it only on the loopback mapping `127.0.0.1:9000`. The `factory-ui`
+container has no host port, gets only the read-only snapshot mount
+`.factory/ui:/ui-data:ro`, and calls member status through nginx using
+`Authorization: Bearer $MEMBER_API_TOKEN` from `.env` (env is backend-only and is
+never returned to the browser or written into the snapshot).
+
+Static UI content comes from the deployment snapshot in `.factory/ui/` (provider,
+`sanitized` flow, `PROJECT.md`, sanitized member settings, per-member effective
+agent markdown). Editing `flow.yaml`, `PROJECT.md`, `global_config.yaml`, or role
+instruction files does **not** change the UI live; rerun `./install.sh` to regenerate
+the snapshot and recreate `factory-ui` when it changed. Member status is polled by
+the UI backend every 60 seconds through `http://factory-nginx` (and the browser
+refreshes cached status every 60 seconds plus a manual Refresh button); statuses
+remain live without redeploying. Unchanged reruns keep the existing `factory-ui`
+container.
+
 ## Stop
 
 Run from the repo root:
@@ -63,11 +94,12 @@ Run from the repo root:
 ```
 
 `stop.sh` finds managed containers by Docker labels (`factory.managed=true`, then
-`factory.role=nginx` and `factory.role=member`) and stops running ones gracefully
-with `docker stop --time 30`: nginx first so no new requests are routed, then all
-members. It only stops containers; it never removes containers, images, volumes,
-or the `factory-net` network, and never deletes `.factory/`, `members-map.yaml`,
-`.env`, `global_config.yaml`, or instruction files. Already-stopped managed
+`factory.role=nginx`, `factory.role=ui`, and `factory.role=member`) and stops
+running ones gracefully with `docker stop --time 30`: nginx first so no new requests
+are routed, then UI and all members. It only stops containers; it never removes
+containers, images, volumes, or the `factory-net` network, and never deletes
+`.factory/` (including the `.factory/ui` snapshot), `members-map.yaml`, `.env`,
+`global_config.yaml`, or instruction files. Already-stopped managed
 containers are reported as already stopped and left alone; unrelated containers
 are never touched.
 
@@ -87,19 +119,19 @@ Run from the repo root to completely tear down the factory:
 
 `delete.sh` requires Docker to be reachable and fails non-zero without deleting
 any files if it is not. It stops managed containers gracefully with
-`docker stop --time 30` (nginx first, then members), then removes every container
-labeled `factory.managed=true` with `docker rm -f -v` (including anonymous
-volumes). If any managed container cannot be removed, it aborts before deleting
+`docker stop --time 30` (nginx first, then UI and members), then removes every
+container labeled `factory.managed=true` with `docker rm -f -v` (including
+anonymous volumes; this includes `factory-ui`). If any managed container cannot be removed, it aborts before deleting
 data and exits non-zero. It removes the `factory-net` network when present,
 never force-removing unrelated containers; a network in use is reported as a
 failure.
 
 It then deletes only `.factory/` and `members-map.yaml` under the repo root,
 which removes member workspaces and `/data` state (SQLite, Pi sessions, SSH keys,
-Playwright cache, nginx generated config). It preserves `.env`,
-`global_config.yaml`, instruction/role files, the rest of the repo, the
-`team-member:local` and `nginx:1.27-alpine` images, and all unrelated Docker
-containers, images, networks, and volumes. It never runs `docker system prune`
+Playwright cache, nginx generated config) as well as the `.factory/ui` snapshot.
+It preserves `.env`, `global_config.yaml`, instruction/role files, the rest of the
+repo, the `team-member:local`, `factory-ui:local`, and `nginx:1.27-alpine` images,
+and all unrelated Docker containers, images, networks, and volumes. It never runs `docker system prune`
 or touches paths outside the repo, and it prints a summary of stopped/removed
 containers, network status, deleted paths, preserved inputs/images, and failures.
 
