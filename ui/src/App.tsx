@@ -182,7 +182,7 @@ export default function App() {
 
       <footer className="mx-auto max-w-6xl px-4 pb-8 text-xs text-muted-foreground sm:px-6">
         View-only local UI. Configuration, flow, and agent markdown come from the deployment
-        snapshot; rerun ./install.sh to update them.
+        snapshot; rerun .factory/install.sh to update them.
       </footer>
     </div>
   );

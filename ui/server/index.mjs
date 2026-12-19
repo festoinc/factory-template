@@ -21,8 +21,15 @@ async function main() {
   const port = Number(process.env.PORT || 3000);
   const gatewayUrl = (process.env.GATEWAY_URL || 'http://factory-nginx').replace(/\/+$/, '');
   const token = process.env.MEMBER_API_TOKEN || '';
+  const uiUser = process.env.UI_USER || '';
+  const uiPass = process.env.UI_PASS || '';
   const intervalMs = resolvePollIntervalMs(process.env);
   const requestTimeoutMs = resolveRequestTimeoutMs(process.env);
+
+  if (!uiUser || !uiPass) {
+    console.error('[factory-ui] ERROR UI_USER and UI_PASS are required');
+    process.exit(1);
+  }
 
   let snapshot;
   try {
@@ -50,6 +57,8 @@ async function main() {
     distDir,
     host,
     port,
+    uiUser,
+    uiPass,
   });
 
   let listening;

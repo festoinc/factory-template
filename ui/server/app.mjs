@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 const MIME_TYPES = new Map([
   ['.html', 'text/html; charset=utf-8'],
@@ -95,7 +96,44 @@ function serveStaticFile(res, filePath, method, cacheControl) {
   return true;
 }
 
-export function createRequestHandler({ snapshot, poller, distDir, logger = console }) {
+function safeEqualString(a, b) {
+  const left = crypto.createHash('sha256').update(String(a), 'utf8').digest();
+  const right = crypto.createHash('sha256').update(String(b), 'utf8').digest();
+  return crypto.timingSafeEqual(left, right);
+}
+
+function parseBasicAuth(header) {
+  if (typeof header !== 'string') return null;
+  const match = /^Basic\s+(.+)$/i.exec(header.trim());
+  if (!match) return null;
+  let decoded;
+  try {
+    decoded = Buffer.from(match[1], 'base64').toString('utf8');
+  } catch {
+    return null;
+  }
+  const separator = decoded.indexOf(':');
+  if (separator < 0) return null;
+  return { user: decoded.slice(0, separator), pass: decoded.slice(separator + 1) };
+}
+
+function isAuthorized(req, uiUser, uiPass) {
+  const credentials = parseBasicAuth(req.headers.authorization);
+  if (!credentials) return false;
+  return safeEqualString(credentials.user, uiUser) && safeEqualString(credentials.pass, uiPass);
+}
+
+export function createRequestHandler({
+  snapshot,
+  poller,
+  distDir,
+  uiUser,
+  uiPass,
+  logger = console,
+}) {
+  if (typeof uiUser !== 'string' || uiUser.length === 0 || typeof uiPass !== 'string' || uiPass.length === 0) {
+    throw new Error('UI_USER and UI_PASS must be configured for the UI server');
+  }
   const resolvedDistDir = path.resolve(distDir);
   const indexPath = path.join(resolvedDistDir, 'index.html');
 
@@ -112,6 +150,16 @@ export function createRequestHandler({ snapshot, poller, distDir, logger = conso
       }
       const pathname = url.pathname;
       const headOnly = method === 'HEAD';
+
+      if (pathname !== '/health' && !isAuthorized(req, uiUser, uiPass)) {
+        res.setHeader('WWW-Authenticate', 'Basic realm="Local Agent Factory", charset="UTF-8"');
+        if (pathname === '/api' || pathname.startsWith('/api/')) {
+          sendJson(res, 401, { error: 'unauthorized' }, headOnly);
+        } else {
+          sendText(res, 401, 'Unauthorized', 'text/plain; charset=utf-8', headOnly);
+        }
+        return;
+      }
 
       if (method !== 'GET' && !headOnly) {
         if (pathname === '/health' || pathname.startsWith('/api/') || pathname === '/api') {
@@ -222,8 +270,8 @@ export function createRequestHandler({ snapshot, poller, distDir, logger = conso
   };
 }
 
-export function createUiServer({ snapshot, poller, distDir, host = '0.0.0.0', port = 3000, logger = console }) {
-  const handler = createRequestHandler({ snapshot, poller, distDir, logger });
+export function createUiServer({ snapshot, poller, distDir, uiUser, uiPass, host = '0.0.0.0', port = 3000, logger = console }) {
+  const handler = createRequestHandler({ snapshot, poller, distDir, uiUser, uiPass, logger });
   const server = http.createServer((req, res) => {
     void handler(req, res);
   });

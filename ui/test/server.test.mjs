@@ -9,6 +9,8 @@ import { loadSnapshot } from '../server/snapshot.mjs';
 
 const tempDirs = [];
 const servers = [];
+const TEST_UI_USER = 'test-user';
+const TEST_UI_PASS = 'test-pass';
 
 function makeTempDir(prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -33,9 +35,13 @@ afterEach(async () => {
 });
 
 async function request(baseUrl, pathname, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (options.auth !== false) {
+    headers.Authorization = `Basic ${Buffer.from(`${TEST_UI_USER}:${TEST_UI_PASS}`, 'utf8').toString('base64')}`;
+  }
   const response = await fetch(`${baseUrl}${pathname}`, {
     method: options.method || 'GET',
-    headers: options.headers,
+    headers,
   });
   const text = await response.text();
   let json = null;
@@ -158,6 +164,8 @@ async function createFixtureServer() {
     snapshot,
     poller: fakePoller,
     distDir,
+    uiUser: TEST_UI_USER,
+    uiPass: TEST_UI_PASS,
     host: '127.0.0.1',
     port: 0,
     logger: { error() {} },
@@ -172,6 +180,27 @@ async function createFixtureServer() {
     snapshot,
   };
 }
+
+test('server requires HTTP Basic auth except for /health', async () => {
+  const fixture = await createFixtureServer();
+  const root = await request(fixture.baseUrl, '/', { auth: false });
+  assert.equal(root.status, 401);
+  assert.match(root.headers.get('www-authenticate'), /^Basic /);
+  assert.equal(root.text.includes('id="root"'), false);
+  const api = await request(fixture.baseUrl, '/api/ui/config', { auth: false });
+  assert.equal(api.status, 401);
+  assert.equal(api.json.error, 'unauthorized');
+  const asset = await request(fixture.baseUrl, '/assets/app.js', { auth: false });
+  assert.equal(asset.status, 401);
+  const health = await request(fixture.baseUrl, '/health', { auth: false });
+  assert.equal(health.status, 200);
+  assert.equal(health.json.ok, true);
+  const wrongPass = await request(fixture.baseUrl, '/api/ui/config', {
+    auth: false,
+    headers: { Authorization: `Basic ${Buffer.from('test-user:wrong').toString('base64')}` },
+  });
+  assert.equal(wrongPass.status, 401);
+});
 
 test('snapshot loader serves sanitized configuration and per-member agents', async () => {
   const fixture = await createFixtureServer();

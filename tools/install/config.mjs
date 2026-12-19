@@ -91,6 +91,8 @@ function loadEnv(repoRoot) {
   const parsed = parseDotenv(fs.readFileSync(envPath, 'utf8'), '.env');
   const providerApiKey = parsed.PROVIDER_API_KEY;
   const memberApiToken = parsed.MEMBER_API_TOKEN;
+  const uiUserRaw = parsed.UI_USER;
+  const uiPass = parsed.UI_PASS;
   const missing = [];
   if (typeof providerApiKey !== 'string' || providerApiKey.trim().length === 0) {
     missing.push('PROVIDER_API_KEY');
@@ -98,11 +100,24 @@ function loadEnv(repoRoot) {
   if (typeof memberApiToken !== 'string' || memberApiToken.trim().length === 0) {
     missing.push('MEMBER_API_TOKEN');
   }
+  if (typeof uiUserRaw !== 'string' || uiUserRaw.trim().length === 0) {
+    missing.push('UI_USER');
+  }
+  if (typeof uiPass !== 'string' || uiPass.trim().length === 0) {
+    missing.push('UI_PASS');
+  }
   if (missing.length > 0) {
     throw new ConfigError(`.env is missing required non-empty value(s): ${missing.join(', ')}`);
   }
-  setSecrets([providerApiKey, memberApiToken]);
-  return { providerApiKey, memberApiToken };
+  const uiUser = uiUserRaw.trim();
+  if (uiUser.includes(':') || /[\r\n]/.test(uiUser)) {
+    throw new ConfigError('.env: UI_USER must not contain ":" or newlines');
+  }
+  if (/[\r\n]/.test(uiPass)) {
+    throw new ConfigError('.env: UI_PASS must not contain newlines');
+  }
+  setSecrets([providerApiKey, memberApiToken, uiPass]);
+  return { providerApiKey, memberApiToken, uiUser, uiPass };
 }
 
 function parseGlobalConfig(repoRoot) {
@@ -271,7 +286,7 @@ export function loadAndValidateInputs(repoRoot) {
     throw new ConfigError('global_config.yaml: members must contain at least one member');
   }
 
-  const secrets = [env.providerApiKey, env.memberApiToken];
+  const secrets = [env.providerApiKey, env.memberApiToken, env.uiPass];
   const members = [];
 
   for (const route of routeNames) {
@@ -431,6 +446,8 @@ export function loadAndValidateInputs(repoRoot) {
     provider,
     providerApiKey: env.providerApiKey,
     memberApiToken: env.memberApiToken,
+    uiUser: env.uiUser,
+    uiPass: env.uiPass,
     projectPath: project.projectPath,
     projectContent: project.content,
     projectSha256: project.digest,
@@ -476,6 +493,8 @@ export function computeUiSpecHash({
   mountMode,
   port,
   token,
+  uiUser,
+  uiPass,
 }) {
   const payload = {
     kind: 'ui',
@@ -490,6 +509,8 @@ export function computeUiSpecHash({
     mountMode,
     port,
     tokenSha256: sha256(typeof token === 'string' ? token : ''),
+    uiUser: typeof uiUser === 'string' ? uiUser : '',
+    uiPassSha256: sha256(typeof uiPass === 'string' ? uiPass : ''),
   };
   return sha256(stableStringify(payload));
 }

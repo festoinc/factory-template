@@ -189,16 +189,32 @@ function makeUiConfigValidator(forbiddenValues = []) {
   };
 }
 
+function basicAuthHeader(uiUser, uiPass) {
+  return `Basic ${Buffer.from(`${uiUser}:${uiPass}`, 'utf8').toString('base64')}`;
+}
+
 export async function checkUiHealth({
   baseUrl,
   timeoutMs = 60000,
   forbiddenValues = [],
+  uiUser,
+  uiPass,
 }) {
+  const authHeaders = { Authorization: basicAuthHeader(uiUser, uiPass) };
+
   await waitForExpectedResponse({
-    url: `${baseUrl}/`,
+    url: `${baseUrl}/ui/`,
     options: { method: 'GET' },
+    expectedStatus: 401,
+    label: 'GET /ui/ without auth (expected 401)',
+    timeoutMs: Math.min(timeoutMs, 10000),
+    details: { uiFailure: true },
+  });
+  await waitForExpectedResponse({
+    url: `${baseUrl}/ui/`,
+    options: { method: 'GET', headers: authHeaders },
     expectedStatus: 200,
-    label: 'GET / through nginx (UI)',
+    label: 'GET /ui/ through nginx with Basic auth (UI)',
     timeoutMs,
     validateBody: makeUiRootValidator(forbiddenValues),
     details: { uiFailure: true },
@@ -206,8 +222,16 @@ export async function checkUiHealth({
   await waitForExpectedResponse({
     url: `${baseUrl}/api/ui/config`,
     options: { method: 'GET' },
+    expectedStatus: 401,
+    label: 'GET /api/ui/config without auth (expected 401)',
+    timeoutMs: Math.min(timeoutMs, 10000),
+    details: { uiFailure: true },
+  });
+  await waitForExpectedResponse({
+    url: `${baseUrl}/api/ui/config`,
+    options: { method: 'GET', headers: authHeaders },
     expectedStatus: 200,
-    label: 'GET /api/ui/config through nginx (UI)',
+    label: 'GET /api/ui/config through nginx with Basic auth (UI)',
     timeoutMs,
     validateBody: makeUiConfigValidator(forbiddenValues),
     details: { uiFailure: true },

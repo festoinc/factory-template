@@ -23,8 +23,9 @@ Manager Pi session (cwd = project root)
   └─ HTTP + Bearer token → http://127.0.0.1:9000/v1/<route>/...
                                       │
                             factory-nginx (loopback 9000)
-                             ├─ /             → factory-ui (read-only dashboard)
-                             ├─ /api/ui/      → factory-ui
+                             ├─ /ui/          → factory-ui (read-only dashboard, Basic auth)
+                             ├─ /api/ui/      → factory-ui (Basic auth)
+                             ├─ /             → 302 /ui/
                              └─ /v1/<route>/ → factory-<route>:8080 member API
 
 factory-<route> (one container per member)
@@ -120,7 +121,9 @@ re-executes `.factory/install.sh`. From then on it runs from the factory home
 
 Validation runs before Docker changes:
 
-- `.factory/.env` must define non-empty `PROVIDER_API_KEY` and `MEMBER_API_TOKEN`.
+- `.factory/.env` must define non-empty `PROVIDER_API_KEY`, `MEMBER_API_TOKEN`,
+  `UI_USER`, and `UI_PASS` (the HTTP Basic auth login for the UI; password is never
+  printed/logged/snapshotted).
 - `.factory/PROJECT.md` is mandatory: regular, non-empty (whitespace-only rejected),
   no secrets. Mounted read-only into every member at `/var/project.md`; changes recreate
   all member containers while preserving workspace and `/data`.
@@ -159,7 +162,11 @@ Reconciliation is idempotent:
 - Generated config `.factory/nginx/members.conf`:
   - `/v1/<route>/...` → `http://factory-<route>:8080/api/v1/...`
   - `= /v1/<route>/health` → `http://factory-<route>:8080/health`
-  - `/api/ui/` and `/` → `factory-ui:3000`
+  - `/ui/` → `http://factory-ui:3000/` (prefix stripped)
+  - `/ui` and `/` → 302 redirect to `/ui/`
+  - `/api/ui/` → `http://factory-ui:3000/api/ui/`
+- UI paths and `/api/ui/*` require HTTP Basic auth (`UI_USER`/`UI_PASS`); the UI
+  container's `/health` endpoint remains unauthenticated for Docker healthchecks.
 - Long-poll timeout: `proxy_read_timeout`/`proxy_send_timeout` 180s.
 - Forwards the incoming `Authorization` header unchanged; members validate the shared
   `MEMBER_API_TOKEN`.
@@ -169,8 +176,13 @@ Reconciliation is idempotent:
 - React + Vite + Tailwind CSS + shadcn-style UI components; Node 24 ESM backend
   serving the built SPA and read-only JSON API.
 - Container `factory-ui` (`factory-ui:local`) on `factory-net`, no host port, mount
-  `.factory/ui-data:/ui-data:ro`, env `MEMBER_API_TOKEN` (backend-only),
-  `GATEWAY_URL=http://factory-nginx`, `UI_DATA_DIR=/ui-data`.
+  `.factory/ui-data:/ui-data:ro`, env `MEMBER_API_TOKEN`, `UI_USER`, `UI_PASS`
+  (backend-only), `GATEWAY_URL=http://factory-nginx`, `UI_DATA_DIR=/ui-data`.
+- UI is served at `http://127.0.0.1:9000/ui/` (Vite base `/ui/`, React Router
+  basename `/ui`); `/` redirects to `/ui/`. HTTP Basic auth (`UI_USER`/`UI_PASS`) is
+  enforced by the UI backend for UI pages/assets and `/api/ui/*` (401 without valid
+  credentials, except unauthenticated `/health` for the container healthcheck).
+  The frontend calls `/api/ui/...` (relative to origin root, not under `/ui/`).
 - Pages:
   - **Flow** (`/`): vertical outline of `flow.yaml` stages with owners
     (`human`/`member`), all stage settings, conditional transitions, sanitized member
@@ -191,9 +203,13 @@ Reconciliation is idempotent:
   **not** update the UI live; rerun `.factory/install.sh` to regenerate
   `.factory/ui-data` and recreate `factory-ui` if its snapshot or image changed.
   Member statuses remain live via polling.
-- No auth/login; UI is exposed only through nginx on loopback. No mutation endpoints;
-  the UI is view-only. No `.env`, provider key, `MEMBER_API_TOKEN`, or git keys are
-  mounted into the snapshot or returned to the browser.
+- Installer verifies UI health by checking unauthenticated `/ui/` and
+  `/api/ui/config` return 401 and Basic-auth requests return 200; `/health` remains
+  unauthenticated for Docker healthchecks.
+- UI login uses HTTP Basic auth only; there are no mutation endpoints and the UI is
+  view-only. No
+  `.env`, provider key, `MEMBER_API_TOKEN`, `UI_PASS`, or git keys are mounted into
+  the snapshot or returned to the browser.
 
 ### Manager and templates
 

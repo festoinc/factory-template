@@ -42,9 +42,10 @@ created in the project root after installation — never inside `.factory/`.
   inside their containers (SQLite/API). Do not configure members as chat/Jira endpoints
   or ask them to update external channels.
 - **Secrets:** never print, echo, log, or paste `PROVIDER_API_KEY`,
-  `MEMBER_API_TOKEN`, or git private keys. Do not ask the user to paste API keys into
-  chat — ask them to fill `.env` themselves (or confirm it is filled). If asked to
-  generate `MEMBER_API_TOKEN`, write it without displaying it in output.
+  `MEMBER_API_TOKEN`, `UI_PASS`, or git private keys. Do not ask the user to
+  paste API keys into chat — ask them to fill `.env` themselves (or confirm it is
+  filled). If asked to generate `MEMBER_API_TOKEN` or `UI_PASS`, write it without
+  displaying it in output.
 - **Never commit `.env`** (it is gitignored during setup).
 - **Do not run `.factory/delete.sh`** (or `./delete.sh` before install) during
   installation. It permanently deletes managed containers and all factory runtime
@@ -70,7 +71,8 @@ Before and during install, you must discuss and get answers for:
 
 - persistent project directory (where the project and `.factory/` home live);
 - AI **provider** and which models each member will use;
-- how the API key and member token go into `.env`;
+- how the API key, member token, and **UI login** (`UI_USER`/`UI_PASS`) go into
+  `.env`;
 - **project description** and main project rules (`PROJECT.md`);
 - **team members**: their roles/responsibilities, route names, tools (Playwright,
   Git), and model per member;
@@ -152,6 +154,9 @@ remaining setup commands run there unless noted. Confirm the final path with the
   already filled). Never ask them to paste the key into chat.
 - Ask whether they want to supply `MEMBER_API_TOKEN` or have you generate a strong
   random token into `.env` without printing it.
+- Ask which **UI login** (`UI_USER` and `UI_PASS`) the user wants for viewing the local
+  dashboard at `/ui/`; they may supply values or you may generate a strong password
+  without printing it. Never print `UI_PASS`.
 
 Then:
 
@@ -163,12 +168,15 @@ chmod 600 .env
 These setup steps create `.env` at the project root before installation; after install
 it moves to `.factory/.env`.
 
-`.env` has exactly two required keys:
+`.env` has exactly four required keys:
 
 - `PROVIDER_API_KEY` — shared AI provider API key passed to every member as
   `PROVIDER_API_KEY`; only one provider/key is supported.
 - `MEMBER_API_TOKEN` — shared bearer token for member `/api/v1/*` calls through
   nginx (`Authorization: Bearer <MEMBER_API_TOKEN>`).
+- `UI_USER` — HTTP Basic auth username required to open the local UI at `/ui/`.
+- `UI_PASS` — HTTP Basic auth password required to open the local UI at `/ui/`.
+  Callers/browsers send it as HTTP Basic `Authorization`; never print it.
 
 Never echo or print these values; never commit `.env`. Confirm with the user that
 `.env` is filled and the provider choice is final before moving on.
@@ -391,13 +399,16 @@ Notes:
 reachability at `GET /` and `GET /api/ui/config`. Still verify the actual payloads:
 
 - Base URL: `http://127.0.0.1:9000`
-- UI: open `http://127.0.0.1:9000/` — Flow page (stage outline, stage/member settings
-  without secrets, provider, rendered `PROJECT.md`, human vs member ownership) and
-  Members page (`/members` — health/busy/current task/queue/flags and each member's
-  own effective agent markdown).
+- UI: open `http://127.0.0.1:9000/ui/` (`http://127.0.0.1:9000/` redirects there;
+  the browser will prompt for HTTP Basic auth using `UI_USER` / `UI_PASS` from
+  `.factory/.env`) — Flow page (stage outline, stage/member settings without
+  secrets, provider, rendered `PROJECT.md`, human vs member ownership) and Members
+  page (`/ui/members` — health/busy/current task/queue/flags and each member's own
+  effective agent markdown). Without login the UI returns 401.
 - Health (no auth): `GET /v1/<route>/health` → `200 {"ok":true}`
 - Status (auth required): `GET /v1/<route>/status` with header
-  `Authorization: Bearer <MEMBER_API_TOKEN>` (read from `.env`; do not print it).
+  `Authorization: Bearer <MEMBER_API_TOKEN>` (read from `.factory/.env`; do not
+  print it).
 
 For each member confirm in the status JSON:
 
@@ -527,7 +538,8 @@ UI snapshot updates (and mention this to the user). Ask the user to review/final
 
 - Present the final handoff to the user (without printing secrets):
   - installation succeeded; gateway base URL `http://127.0.0.1:9000` and read-only UI
-    at `http://127.0.0.1:9000/` (Flow and Members pages);
+    at `http://127.0.0.1:9000/ui/` (`/` redirects there; browser Basic auth uses
+    `UI_USER`/`UI_PASS` from `.factory/.env`, never print the password);
   - generated `.factory/members-map.yaml` path and configured route names;
   - manager `AGENTS.md` at the project root; `.factory/flow.yaml`,
     `.factory/PROJECT.md` (canonical project rules, available to members read-only

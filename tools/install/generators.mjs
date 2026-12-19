@@ -29,6 +29,7 @@ export function generateNginxConfig(members) {
     'server {',
     '    listen 80;',
     '    server_name _;',
+    '    absolute_redirect off;',
     '',
     '    proxy_http_version 1.1;',
     '    proxy_set_header Host $host;',
@@ -52,12 +53,20 @@ export function generateNginxConfig(members) {
     lines.push('    }');
     lines.push('');
   }
+  lines.push('    location = /ui {');
+  lines.push('        return 302 /ui/;');
+  lines.push('    }');
+  lines.push('');
+  lines.push('    location /ui/ {');
+  lines.push('        proxy_pass http://factory-ui:3000/;');
+  lines.push('    }');
+  lines.push('');
   lines.push('    location /api/ui/ {');
   lines.push('        proxy_pass http://factory-ui:3000;');
   lines.push('    }');
   lines.push('');
-  lines.push('    location / {');
-  lines.push('        proxy_pass http://factory-ui:3000;');
+  lines.push('    location = / {');
+  lines.push('        return 302 /ui/;');
   lines.push('    }');
   lines.push('}');
   lines.push('');

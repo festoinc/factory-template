@@ -231,7 +231,7 @@ function reconcileNginx(docker, configPath, configContent) {
   log(`Nginx: created ${NGINX_CONTAINER}`);
 }
 
-function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDir, memberApiToken }) {
+function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDir, memberApiToken, uiUser, uiPass }) {
   const args = [
     '--name',
     UI_CONTAINER,
@@ -254,6 +254,10 @@ function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDi
     '-e',
     'MEMBER_API_TOKEN',
     '-e',
+    'UI_USER',
+    '-e',
+    'UI_PASS',
+    '-e',
     `GATEWAY_URL=${UI_GATEWAY_URL}`,
     '-e',
     `UI_DATA_DIR=${UI_DATA_DIR}`,
@@ -261,13 +265,13 @@ function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDi
     `PORT=${UI_PORT}`,
     UI_IMAGE,
   ];
-  docker.runDetached(args, { MEMBER_API_TOKEN: memberApiToken });
+  docker.runDetached(args, { MEMBER_API_TOKEN: memberApiToken, UI_USER: uiUser, UI_PASS: uiPass });
   log(`UI: created ${UI_CONTAINER}`);
 }
 
 function reconcileUi(
   docker,
-  { imageId, snapshotHash, snapshotDir, memberApiToken },
+  { imageId, snapshotHash, snapshotDir, memberApiToken, uiUser, uiPass },
 ) {
   const specHash = computeUiSpecHash({
     imageId,
@@ -281,6 +285,8 @@ function reconcileUi(
     mountMode: 'ro',
     port: UI_PORT,
     token: memberApiToken,
+    uiUser,
+    uiPass,
   });
 
   const existing = docker.inspectContainer(UI_CONTAINER);
@@ -315,6 +321,8 @@ function reconcileUi(
         snapshotHash,
         snapshotDir,
         memberApiToken,
+        uiUser,
+        uiPass,
       });
     }
   } else {
@@ -324,6 +332,8 @@ function reconcileUi(
       snapshotHash,
       snapshotDir,
       memberApiToken,
+      uiUser,
+      uiPass,
     });
   }
   return specHash;
@@ -414,7 +424,7 @@ function printSuccess(inputs, imageId, membersMapPath) {
   log(`Image: ${MEMBER_IMAGE} (${imageId})`);
   log(`Members map: ${membersMapPath}`);
   log(`Nginx container: ${NGINX_CONTAINER} (${NGINX_IMAGE}, bound to ${NGINX_PORT_BIND})`);
-  log(`UI: ${GATEWAY_URL}/ (Flow and Members pages, read-only; container ${UI_CONTAINER}, image ${UI_IMAGE})`);
+  log(`UI: ${GATEWAY_URL}/ui/ (Flow and Members pages, read-only; HTTP Basic auth UI_USER/UI_PASS from .env; container ${UI_CONTAINER}, image ${UI_IMAGE})`);
   log(`UI snapshot: ${path.join(inputs.repoRoot, 'ui-data')} (mounted read-only at ${UI_DATA_DIR}; rerun .factory/install.sh from the project root to refresh)`);
   log('Routes:');
   for (const member of inputs.members) {
@@ -494,6 +504,8 @@ async function main() {
       snapshotHash: uiSnapshot.snapshotHash,
       snapshotDir: uiSnapshotDir,
       memberApiToken: inputs.memberApiToken,
+      uiUser: inputs.uiUser,
+      uiPass: inputs.uiPass,
     });
 
     log('Waiting for UI container to become Docker-healthy');
@@ -534,8 +546,10 @@ async function main() {
       baseUrl: GATEWAY_URL,
       timeoutMs: httpHealthTimeoutMs,
       forbiddenValues: inputs.secrets,
+      uiUser: inputs.uiUser,
+      uiPass: inputs.uiPass,
     });
-    log('UI reachable through nginx (GET / and GET /api/ui/config returned 200)');
+    log('UI reachable through nginx (GET /ui/ and GET /api/ui/config returned 200 with Basic auth; unauthenticated rejected)');
 
     printSuccess(inputs, imageId, membersMapPath);
   } catch (err) {
