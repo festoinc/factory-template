@@ -37,5 +37,28 @@ pass-through through nginx at `http://127.0.0.1:9000`.
 - An authenticated call uses `Authorization: Bearer $MEMBER_API_TOKEN` from
   `.env` (the installer never prints the token or provider key).
 
-Install validation and reconciliation are idempotent. `stop.sh` and `delete.sh`
-are later phases and are not part of this install script.
+Install validation and reconciliation are idempotent. `delete.sh` is a later phase
+and is not part of this install script.
+
+## Stop
+
+Run from the repo root:
+
+```bash
+./stop.sh
+```
+
+`stop.sh` finds managed containers by Docker labels (`factory.managed=true`, then
+`factory.role=nginx` and `factory.role=member`) and stops running ones gracefully
+with `docker stop --time 30`: nginx first so no new requests are routed, then all
+members. It only stops containers; it never removes containers, images, volumes,
+or the `factory-net` network, and never deletes `.factory/`, `members-map.yaml`,
+`.env`, `global_config.yaml`, or instruction files. Already-stopped managed
+containers are reported as already stopped and left alone; unrelated containers
+are never touched.
+
+The command is idempotent: with no managed containers it prints a clear message
+and exits 0. If any container fails to stop, it continues with the rest, reports
+the failure(s), and exits non-zero. If Docker is unavailable it prints a clear
+error and exits non-zero. Re-running `./install.sh` after `./stop.sh` starts the
+existing containers and preserves workspace and `/data` state.
