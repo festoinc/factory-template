@@ -1,6 +1,6 @@
 # Phase 9 — Simple UI
 
-Status: planned spec (not yet implemented)
+Status: done (implemented and committed in `3387a56`)
 Scope: new local read-only web UI (`factory-ui`), two pages (Flow, Members), nginx
 routing, snapshot data for static content, 60s status polling, install/stop/delete
 lifecycle. No UI mutations.
