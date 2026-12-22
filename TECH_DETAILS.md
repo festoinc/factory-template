@@ -102,7 +102,10 @@ from the project root.
     `{"file","filename","content"}`; 256 KiB limit, UTF-8 Markdown validation,
     non-empty/whitespace-only rejected, atomic writes, consistent JSON errors; no
     content/token logging; GET/PUT only, other methods 405)
-  - `POST /api/v1/session/reset` (no reset/rollback endpoint for documents)
+  - `POST /api/v1/session/reset` (creates a fresh session id; tasks always run in fresh
+    sessions; no reset/rollback endpoint for documents)
+  - Every task runs in a fresh Pi session (created at task start, disposed at task end);
+    no conversation history is carried across tasks or restarts.
   - Task statuses: `queued | running | done | failed | cancelled | interrupted`
   - `result` (JSON from `report_result`), `final_text` (last assistant message), and
     `error` are stored in SQLite and returned by the task API.
@@ -121,11 +124,14 @@ from the project root.
   copies on restart. `/var/project.md` (`PROJECT_FILE`) and
   `/var/how_to_work_with_tasks.md` (`TASKS_GUIDE_FILE`) remain the agent-facing paths
   and are symlinks to the per-container copies.
-- `PiRunner` detects changes to `/data/pi-agent/AGENTS.md` and rebuilds/reloads the
-  cached agent session/resource loader on the next task while preserving the
-  persisted Pi session manager/id, so document API edits apply without session reset
-  or container restart. `PROJECT.md`/`how_to_work_with_tasks.md` are read at task
-  runtime from `/var/...`.
+- Every task runs in a fresh Pi session: `PiRunner` creates a new `SessionManager`
+  and `AgentSession` at task start, stores the new session id in SQLite `meta`
+  (`pi_session_id`), and disposes the session when the task finishes. Old session
+  files remain under `/data` for audit/debugging, but conversation history is never
+  reused across tasks or restarts. Because each task builds its resource loader from
+  the current `/data/pi-agent/AGENTS.md`, document API edits apply to the next task
+  automatically without session reset or container restart.
+  `PROJECT.md`/`how_to_work_with_tasks.md` are read at task runtime from `/var/...`.
 - Optional per member: `PLAYWRIGHT=1` installs Chromium into `/data/playwright` on
   first start; `GIT_ACCESS=1` configures SSH/repo access, otherwise git is denied by
   a PATH shim. Full env/API reference: `docker/team-member/README.md`.

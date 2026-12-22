@@ -445,7 +445,7 @@ Also confirm project description and task-guide wiring:
   files, and other members remain unchanged. Edits survive `docker restart` and
   install reruns that keep `/data`; `.factory/delete.sh` removes member data so a
   fresh install reseeds. `PUT .../agents-md` applies to the next task automatically
-  without `/session/reset` or container restart.
+  without `/session/reset` or container restart (each task runs in a fresh Pi session).
 
 If anything is wrong: inspect logs (never print secrets), explain the issue to the
 user, agree on the fix, rerun `.factory/install.sh` (and restart if needed), and

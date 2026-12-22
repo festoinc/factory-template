@@ -25,7 +25,7 @@ Every team member gets its own isolated environment, its own persistent memory, 
 3. **Install** — the installer builds the images, creates the team members, and starts the local gateway and dashboard.
 4. **Run the workflow** — the manager assigns tasks, checks the output, and brings you in at the gates you define.
 
-Your team persists between runs: workspaces, task history, and agent sessions stay intact across restarts and redeploys.
+Your team persists between runs: workspaces, task history, and session records stay intact across restarts and redeploys. Each task runs in a fresh Pi session, so members start clean and rely on files and task messages for handoff.
 
 ## Ready to build your factory?
 

@@ -135,6 +135,6 @@ appends the exact block (`Please read how to work with tasks here:
 /var/how_to_work_with_tasks.md`, blank line, `Project details are available in
 /var/project.md`) once, idempotently. Content must be non-empty UTF-8 Markdown
 (≤256 KiB); errors use JSON `{"error":"..."}`. Updated instructions apply to the
-member's next task automatically without session reset or container restart; there
-is no reset/rollback endpoint. Never print the token or document secrets. See the
+member's next task automatically without session reset or container restart (each task
+runs in a fresh Pi session); there is no reset/rollback endpoint. Never print the token or document secrets. See the
 manager `AGENTS.md` for curl examples.

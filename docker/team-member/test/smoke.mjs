@@ -902,7 +902,7 @@ test("PiRunner reports invalid model config as not ready without leaking keys", 
   }
 });
 
-test("PiRunner persists Pi session id in SQLite meta, reuses it, and keeps old sessions on reset", async () => {
+test("PiRunner persists current Pi session id in SQLite meta and keeps old sessions on reset", async () => {
   const root = makeTempRoot();
   try {
     const config = loadConfig(envFor(root, {}));
@@ -989,7 +989,7 @@ test("member resource loader injects only staged instructions and ignores worksp
   }
 });
 
-test("real PiRunner SDK loop with local mock provider: report_result, context isolation, and session reuse across restart", async () => {
+test("real PiRunner SDK loop with local mock provider: report_result, fresh per-task sessions, and session id persistence across restart", async () => {
   const root = makeTempRoot();
   let server;
   let mockServer;
@@ -1214,8 +1214,13 @@ test("real PiRunner SDK loop with local mock provider: report_result, context is
     assert.equal(secondDone.json.result, null);
     assert.equal(secondDone.json.final_text, "Answer to: Second mock question");
     const secondRequest = requests[requests.length - 1];
-    assert.ok(JSON.stringify(secondRequest.messages).includes("First mock task please report"));
-    assert.ok(JSON.stringify(secondRequest.messages).includes("Final mock answer"));
+    const secondHistory = JSON.stringify(secondRequest.messages);
+    assert.ok(!secondHistory.includes("First mock task please report"));
+    assert.ok(!secondHistory.includes("Final mock answer"));
+    assert.ok(secondHistory.includes("Second mock question"));
+    const secondStatus = await http(server.url, "/api/v1/status", { token });
+    const secondSessionId = secondStatus.json.session_id;
+    assert.notEqual(secondSessionId, sessionId);
 
     const sessionDirEntries = readdirSync(config.sessionDir);
     assert.ok(sessionDirEntries.some((entry) => entry.endsWith(".jsonl")));
@@ -1223,7 +1228,7 @@ test("real PiRunner SDK loop with local mock provider: report_result, context is
     await server.close();
     server = null;
 
-    // Restart with the same /data and verify the persisted Pi session is reused.
+    // Restart with the same /data and verify the latest session id is persisted.
     server = await startServer({
       config,
       host: "127.0.0.1",
@@ -1231,7 +1236,7 @@ test("real PiRunner SDK loop with local mock provider: report_result, context is
       logger: silentLogger,
     });
     const statusAfter = await http(server.url, "/api/v1/status", { token });
-    assert.equal(statusAfter.json.session_id, sessionId);
+    assert.equal(statusAfter.json.session_id, secondSessionId);
 
     const third = await http(server.url, "/api/v1/tasks", {
       method: "POST",
@@ -1245,8 +1250,11 @@ test("real PiRunner SDK loop with local mock provider: report_result, context is
     assert.equal(thirdDone.json.final_text, "Answer to: Third question after restart");
     const thirdRequest = requests[requests.length - 1];
     const thirdHistory = JSON.stringify(thirdRequest.messages);
-    assert.ok(thirdHistory.includes("Second mock question"));
-    assert.ok(thirdHistory.includes("Answer to: Second mock question"));
+    assert.ok(!thirdHistory.includes("Second mock question"));
+    assert.ok(!thirdHistory.includes("Answer to: Second mock question"));
+    assert.ok(thirdHistory.includes("Third question after restart"));
+    const thirdStatus = await http(server.url, "/api/v1/status", { token });
+    assert.notEqual(thirdStatus.json.session_id, secondSessionId);
   } finally {
     if (server) await server.close();
     if (mockServer) {
@@ -1730,11 +1738,12 @@ test("real PiRunner reloads updated AGENTS.md on the next task without session r
     );
     assert.ok(secondSystem.includes("Project details are available in /var/project.md"));
     const secondHistory = JSON.stringify(secondRequest.messages);
-    assert.ok(secondHistory.includes("First reload task"));
-    assert.ok(secondHistory.includes("Answer to: First reload task"));
+    assert.ok(!secondHistory.includes("First reload task"));
+    assert.ok(!secondHistory.includes("Answer to: First reload task"));
+    assert.ok(secondHistory.includes("Second reload task"));
 
     const afterStatus = await http(server.url, "/api/v1/status", { token });
-    assert.equal(afterStatus.json.session_id, initialSessionId);
+    assert.notEqual(afterStatus.json.session_id, initialSessionId);
   } finally {
     if (server) await server.close();
     if (mockServer) await new Promise((resolve) => mockServer.close(resolve));

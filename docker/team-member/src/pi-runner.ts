@@ -101,9 +101,7 @@ export class PiRunner implements Runner {
   private modelReady: boolean | null = null;
   private modelProbeError: string | null = null;
 
-  private sessionManager: SessionManager | null = null;
   private agentSession: AgentSession | null = null;
-  private agentSessionInstructions: string | null = null;
   private currentRun: CurrentRun | null = null;
 
   constructor(options: { config: AppConfig; db: TaskStore; logger: Logger }) {
@@ -159,41 +157,15 @@ export class PiRunner implements Runner {
     return this.probeModel();
   }
 
-  private ensureSessionManager(): SessionManager {
-    if (this.sessionManager) return this.sessionManager;
+  async getSessionId(): Promise<string> {
+    const storedId = this.db.getMeta(SESSION_META_KEY);
+    if (storedId) return storedId;
     mkdirSync(this.config.workspace, { recursive: true });
     mkdirSync(this.config.sessionDir, { recursive: true });
-
-    const storedId = this.db.getMeta(SESSION_META_KEY);
-    if (storedId) {
-      const existingFile = SessionManager.findById(
-        this.config.workspace,
-        storedId,
-        this.config.sessionDir,
-      );
-      if (existingFile) {
-        this.sessionManager = SessionManager.open(
-          existingFile,
-          this.config.sessionDir,
-          this.config.workspace,
-        );
-      } else {
-        this.sessionManager = SessionManager.create(this.config.workspace, this.config.sessionDir, {
-          id: storedId,
-        });
-      }
-      if (this.sessionManager.getSessionId() !== storedId) {
-        this.db.setMeta(SESSION_META_KEY, this.sessionManager.getSessionId());
-      }
-    } else {
-      this.sessionManager = SessionManager.create(this.config.workspace, this.config.sessionDir);
-      this.db.setMeta(SESSION_META_KEY, this.sessionManager.getSessionId());
-    }
-    return this.sessionManager;
-  }
-
-  async getSessionId(): Promise<string> {
-    return this.ensureSessionManager().getSessionId();
+    const manager = SessionManager.create(this.config.workspace, this.config.sessionDir);
+    const sessionId = manager.getSessionId();
+    this.db.setMeta(SESSION_META_KEY, sessionId);
+    return sessionId;
   }
 
   async resetSession(): Promise<string> {
@@ -203,14 +175,12 @@ export class PiRunner implements Runner {
     const manager = SessionManager.create(this.config.workspace, this.config.sessionDir);
     const sessionId = manager.getSessionId();
     this.db.setMeta(SESSION_META_KEY, sessionId);
-    this.sessionManager = manager;
     return sessionId;
   }
 
   private disposeAgentSession(): void {
     const session = this.agentSession;
     this.agentSession = null;
-    this.agentSessionInstructions = null;
     this.currentRun = null;
     if (session) {
       try {
@@ -218,17 +188,6 @@ export class PiRunner implements Runner {
       } catch (error) {
         this.logger.warn(`Error disposing Pi session: ${errorMessage(error)}`);
       }
-    }
-  }
-
-  private readCurrentInstructions(): string | null {
-    const instructionsPath = path.join(this.config.agentDir, "AGENTS.md");
-    if (!existsSync(instructionsPath)) return null;
-    try {
-      return readFileSync(instructionsPath, "utf8");
-    } catch (error) {
-      this.logger.warn(`Unable to read member instructions: ${errorMessage(error)}`);
-      return null;
     }
   }
 
@@ -287,24 +246,17 @@ export class PiRunner implements Runner {
     } as unknown as ToolDefinition;
   }
 
-  private async getOrCreateAgentSession(): Promise<AgentSession> {
-    const currentInstructions = this.readCurrentInstructions();
-    if (this.agentSession) {
-      if (this.agentSessionInstructions === currentInstructions) {
-        return this.agentSession;
-      }
-      // Instructions changed via the document API (or on disk). Rebuild the
-      // resource loader and cached agent session while keeping the persisted
-      // session manager/id so conversation history is preserved.
-      this.disposeAgentSession();
-    }
-
+  private async createTaskAgentSession(): Promise<AgentSession> {
     const ready = await this.probeModel();
     if (!ready || !this.modelRuntime || !this.modelRuntime.getModel(this.config.provider!, this.config.model!)) {
       throw new Error(this.modelProbeError ?? "Model is not ready");
     }
 
-    const sessionManager = this.ensureSessionManager();
+    mkdirSync(this.config.workspace, { recursive: true });
+    mkdirSync(this.config.sessionDir, { recursive: true });
+    const sessionManager = SessionManager.create(this.config.workspace, this.config.sessionDir);
+    this.db.setMeta(SESSION_META_KEY, sessionManager.getSessionId());
+
     const settingsManager = SettingsManager.inMemory();
     const resourceLoader = createMemberResourceLoader(this.config, settingsManager);
     await resourceLoader.reload();
@@ -326,7 +278,6 @@ export class PiRunner implements Runner {
       customTools: [this.createReportResultTool()],
     });
     this.agentSession = session;
-    this.agentSessionInstructions = currentInstructions;
     return session;
   }
 
@@ -335,7 +286,8 @@ export class PiRunner implements Runner {
       throw new Error("Task cancelled");
     }
 
-    const session = await this.getOrCreateAgentSession();
+    this.disposeAgentSession();
+    const session = await this.createTaskAgentSession();
     this.currentRun = { taskId: context.taskId, onResult: context.onResult };
 
     let lastAssistantText: string | null = null;
@@ -367,7 +319,7 @@ export class PiRunner implements Runner {
     } finally {
       context.signal.removeEventListener("abort", onAbort);
       unsubscribe();
-      this.currentRun = null;
+      this.disposeAgentSession();
     }
   }
 
