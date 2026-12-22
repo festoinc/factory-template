@@ -26,8 +26,12 @@ and important references.
   `.factory/PROJECT.md` is missing or unclear, stop and ask the user.
 - Never put secrets (API keys, tokens, private keys) in `.factory/PROJECT.md` or this
   file; keep secrets in `.factory/.env` or the user's secrets mechanism.
-- Members receive the same project description read-only at `/var/project.md`; their
-  role instructions end with a pointer to that path.
+- Each member container has its own persistent copy of `PROJECT.md` at
+  `/var/project.md` (stored in that member's `/data/docs/project.md`), seeded from
+  `.factory/PROJECT.md` on first install/start. Members can edit their own copy
+  through the member document API below; `.factory/PROJECT.md` remains the canonical
+  host file and is never changed by member API calls. Role instructions end with
+  pointers to `/var/how_to_work_with_tasks.md` and `/var/project.md`.
 
 ## Runtime environment
 
@@ -160,6 +164,12 @@ Endpoints for a member route `<route>` (base path `/v1/<route>`):
 | `GET` | `/v1/<route>/tasks/<task_id>/wait?timeout=30` | long-poll (loop while `queued`/`running`; max timeout 60) |
 | `POST` | `/v1/<route>/tasks/<task_id>/cancel` | request cancellation |
 | `POST` | `/v1/<route>/session/reset` | start a fresh member Pi session (avoid while busy; changes session context) |
+| `GET` | `/v1/<route>/files/agents-md` | read this member's effective `AGENTS.md` (role instructions plus required pointers) |
+| `PUT` | `/v1/<route>/files/agents-md` | replace this member's role instructions (server manages pointer block) |
+| `GET` | `/v1/<route>/files/project-md` | read this member's `PROJECT.md` copy |
+| `PUT` | `/v1/<route>/files/project-md` | replace this member's `PROJECT.md` copy |
+| `GET` | `/v1/<route>/files/tasks-guide` | read this member's `how_to_work_with_tasks.md` copy |
+| `PUT` | `/v1/<route>/files/tasks-guide` | replace this member's `how_to_work_with_tasks.md` copy |
 
 Task record fields: `id`, `message`, `status`
 (`queued|running|done|failed|cancelled|interrupted`), `result` (JSON from the
@@ -195,6 +205,81 @@ Usage rules:
   and retry or escalate appropriately. `cancelled` means no result.
 - If a member is unhealthy or unreachable (`/health` fails, 401/502/503), stop and
   report to the user; do not modify containers or configs unless asked.
+
+## Editing member documents via API
+
+Each member container has editable, persistent copies of three documents under its
+own `/data` volume. The API is **per container**: an update changes only that
+member's copy and never modifies `.factory/PROJECT.md`,
+`.factory/how_to_work_with_tasks.md`, role files, flow/config, UI data, or any other
+member. There is **no manager-file API**, no shared/global edit, and **no reset or
+rollback endpoint**.
+
+Routes go through the same gateway and `Authorization: Bearer $MEMBER_API_TOKEN`
+auth as task calls (read the token from `.factory/.env` without printing it):
+
+- `GET|PUT /v1/<route>/files/agents-md` — effective `AGENTS.md` (`GET` returns role
+  instructions plus the required pointer block).
+- `GET|PUT /v1/<route>/files/project-md` — per-member `PROJECT.md` copy.
+- `GET|PUT /v1/<route>/files/tasks-guide` — per-member
+  `how_to_work_with_tasks.md` copy.
+
+`PUT` bodies are JSON `{"content": "..."}`; `GET`/`PUT` only (other methods return
+`405`). Responses are JSON
+`{"file":"<kind>","filename":"<name>","content":"<stored content>"}`; errors are
+JSON `{"error":"..."}` (`404` for a missing document/unknown route). Content must be
+valid UTF-8 Markdown, non-empty/non-whitespace-only, without NUL bytes, and at most
+256 KiB (262,144 bytes) per file (`413` when larger). Writes are atomic.
+
+For `agents-md`, send **role instructions only**. The member server strips any
+existing canonical pointer lines from the submitted content and appends exactly this
+block at the end (separated by a blank line and ending with a newline):
+
+```text
+Please read how to work with tasks here: /var/how_to_work_with_tasks.md
+
+Project details are available in /var/project.md
+```
+
+Submitting a full effective file is idempotent (pointers are stripped and re-appended
+once), and pointer-only content is rejected. Updated `AGENTS.md` applies automatically
+to that member's **next task** without calling `/session/reset` or restarting the
+container (a currently running task may finish with its old instructions; the session
+id and conversation history are preserved). `PROJECT.md` and
+`how_to_work_with_tasks.md` are read from `/var/...` at task runtime, so edits are
+visible on the next read. Existing member documents persist across container restarts
+and install reruns that keep `/data`; only deleting the member data (for example via
+`.factory/delete.sh`) reseeds them from the host factory files.
+
+Example (never echo the token or document secrets):
+
+```bash
+set -a; . ./.factory/.env; set +a
+ROUTE=<route>
+
+curl -fsS "http://127.0.0.1:9000/v1/$ROUTE/files/agents-md" \
+  -H "Authorization: Bearer $MEMBER_API_TOKEN"
+
+curl -fsS -X PUT "http://127.0.0.1:9000/v1/$ROUTE/files/agents-md" \
+  -H "Authorization: Bearer $MEMBER_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data "$(jq -n --arg content '# Updated role instructions' '{content: $content}')"
+
+curl -fsS -X PUT "http://127.0.0.1:9000/v1/$ROUTE/files/project-md" \
+  -H "Authorization: Bearer $MEMBER_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data "$(jq -n --rawfile content .factory/PROJECT.md '{content: $content}')"
+
+curl -fsS -X PUT "http://127.0.0.1:9000/v1/$ROUTE/files/tasks-guide" \
+  -H "Authorization: Bearer $MEMBER_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data "$(jq -n --rawfile content .factory/how_to_work_with_tasks.md '{content: $content}')"
+```
+
+The read-only UI Members page reads all three documents live per member through the
+UI backend; pressing **Refresh** reloads open viewers. The Flow page `PROJECT.md`
+remains the install-time factory snapshot. Never print `MEMBER_API_TOKEN` or paste
+document contents containing secrets into logs/chat.
 
 ## External work communication and member boundaries
 
@@ -240,10 +325,12 @@ Configure how you track tasks for this project. Default pattern (GitHub Issues v
   only through task messages/results via the member REST API, and follow
   `.factory/how_to_work_with_tasks.md` for the task/result contract.
 - Do not hand-edit generated files (`.factory/members-map.yaml`, `.factory/nginx/members.conf`)
-  or member containers. To change member configuration/instructions, edit
-  `.factory/global_config.yaml` / instruction files / `.factory/.env` and ask the user before re-running
-  `.factory/install.sh`; changes recreate affected containers while preserving workspace and
-  `/data`.
+  or member containers. To change factory-wide configuration, role source files, flow,
+  or install-time seeds, edit `.factory/global_config.yaml` / instruction files /
+  `.factory/PROJECT.md` / `.factory/.env` and ask the user before re-running
+  `.factory/install.sh`; changes recreate affected containers while preserving
+  workspace and `/data`. Per-container member document edits are done through the
+  document API above and do not modify the host factory files or other members.
 - Never print or copy secrets into files, tracker items, task messages (unless a
   task genuinely needs a credential the member doesn't already have — ask the user
   first), or logs.

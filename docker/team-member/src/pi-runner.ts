@@ -103,6 +103,7 @@ export class PiRunner implements Runner {
 
   private sessionManager: SessionManager | null = null;
   private agentSession: AgentSession | null = null;
+  private agentSessionInstructions: string | null = null;
   private currentRun: CurrentRun | null = null;
 
   constructor(options: { config: AppConfig; db: TaskStore; logger: Logger }) {
@@ -209,6 +210,7 @@ export class PiRunner implements Runner {
   private disposeAgentSession(): void {
     const session = this.agentSession;
     this.agentSession = null;
+    this.agentSessionInstructions = null;
     this.currentRun = null;
     if (session) {
       try {
@@ -216,6 +218,17 @@ export class PiRunner implements Runner {
       } catch (error) {
         this.logger.warn(`Error disposing Pi session: ${errorMessage(error)}`);
       }
+    }
+  }
+
+  private readCurrentInstructions(): string | null {
+    const instructionsPath = path.join(this.config.agentDir, "AGENTS.md");
+    if (!existsSync(instructionsPath)) return null;
+    try {
+      return readFileSync(instructionsPath, "utf8");
+    } catch (error) {
+      this.logger.warn(`Unable to read member instructions: ${errorMessage(error)}`);
+      return null;
     }
   }
 
@@ -275,7 +288,16 @@ export class PiRunner implements Runner {
   }
 
   private async getOrCreateAgentSession(): Promise<AgentSession> {
-    if (this.agentSession) return this.agentSession;
+    const currentInstructions = this.readCurrentInstructions();
+    if (this.agentSession) {
+      if (this.agentSessionInstructions === currentInstructions) {
+        return this.agentSession;
+      }
+      // Instructions changed via the document API (or on disk). Rebuild the
+      // resource loader and cached agent session while keeping the persisted
+      // session manager/id so conversation history is preserved.
+      this.disposeAgentSession();
+    }
 
     const ready = await this.probeModel();
     if (!ready || !this.modelRuntime || !this.modelRuntime.getModel(this.config.provider!, this.config.model!)) {
@@ -304,6 +326,7 @@ export class PiRunner implements Runner {
       customTools: [this.createReportResultTool()],
     });
     this.agentSession = session;
+    this.agentSessionInstructions = currentInstructions;
     return session;
   }
 

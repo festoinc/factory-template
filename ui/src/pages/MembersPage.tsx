@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -24,7 +24,7 @@ import {
 } from '../components/ui/collapsible';
 import { Separator } from '../components/ui/separator';
 import { Skeleton } from '../components/ui/skeleton';
-import { fetchMemberAgents } from '../lib/api';
+import { fetchMemberDocument, type MemberDocumentKind } from '../lib/api';
 import { formatDateTime, formatUptime } from '../lib/format';
 import type {
   HealthState,
@@ -42,6 +42,7 @@ interface MembersPageProps {
   statusLoading: boolean;
   configError: string | null;
   statusError: string | null;
+  refreshToken: number;
   onRefresh: () => void;
 }
 
@@ -103,32 +104,60 @@ function FlagBadge({ label, value }: { label: string; value: boolean | null | un
   );
 }
 
-function AgentViewer({ route }: { route: string }) {
+interface DocumentViewerProps {
+  route: string;
+  kind: MemberDocumentKind;
+  title: string;
+  filename: string;
+  description: string;
+  refreshToken: number;
+}
+
+function DocumentViewer({
+  route,
+  kind,
+  title,
+  filename,
+  description,
+  refreshToken,
+}: DocumentViewerProps) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [content, setContent] = useState<string | null>(null);
   const [mode, setMode] = useState<'rendered' | 'raw'>('rendered');
+  const loadedToken = useRef<number | null>(null);
+  const requestId = useRef(0);
 
-  const load = async () => {
-    if (loading) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await fetchMemberAgents(route);
-      setContent(response.content ?? '');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
+  const load = useCallback(
+    async (token: number) => {
+      const currentRequest = ++requestId.current;
+      setLoading(true);
+      setError(null);
+      try {
+        const response = await fetchMemberDocument(route, kind);
+        if (currentRequest !== requestId.current) return;
+        setContent(response.content ?? '');
+        loadedToken.current = token;
+      } catch (err) {
+        if (currentRequest !== requestId.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (currentRequest === requestId.current) setLoading(false);
+      }
+    },
+    [route, kind],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    if (content === null || loadedToken.current !== refreshToken) {
+      void load(refreshToken);
     }
-  };
+  }, [open, refreshToken, content, load]);
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
-    if (next && content === null && !loading) {
-      void load();
-    }
   };
 
   return (
@@ -137,11 +166,11 @@ function AgentViewer({ route }: { route: string }) {
         <button
           type="button"
           className="group flex w-full items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-sm font-medium transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label={`Toggle agent markdown for ${route}`}
+          aria-label={`Toggle ${filename} for ${route}`}
         >
           <span className="flex items-center gap-2">
             <FileCode2 className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            View agent markdown (AGENTS.md)
+            View {title} ({filename})
           </span>
           <ChevronDown
             className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
@@ -151,23 +180,25 @@ function AgentViewer({ route }: { route: string }) {
       </CollapsibleTrigger>
       <CollapsibleContent>
         <div className="mt-2 rounded-md border bg-muted/10 p-3">
-          <p className="mb-2 text-xs text-muted-foreground">
-            Effective AGENTS.md for this member only (role instructions plus the project
-            description pointer). Manager instructions are not shown here.
-          </p>
+          <p className="mb-2 text-xs text-muted-foreground">{description}</p>
           {loading ? (
             <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground" role="status">
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              Loading agent markdown…
+              Loading {filename}…
             </div>
           ) : null}
           {error ? (
             <Alert variant="destructive">
               <AlertTriangle className="h-4 w-4" />
-              <AlertTitle>Unable to load agent markdown</AlertTitle>
+              <AlertTitle>Unable to load {filename}</AlertTitle>
               <AlertDescription className="mt-2 space-y-2">
                 <p>{error}</p>
-                <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void load(refreshToken)}
+                >
                   Retry load
                 </Button>
               </AlertDescription>
@@ -196,7 +227,7 @@ function AgentViewer({ route }: { route: string }) {
                 </Button>
               </div>
               {content.trim().length === 0 ? (
-                <p className="text-sm text-muted-foreground">Agent markdown is empty.</p>
+                <p className="text-sm text-muted-foreground">{filename} is empty.</p>
               ) : mode === 'rendered' ? (
                 <div className="rounded-md border bg-background p-4">
                   <Markdown content={content} />
@@ -240,7 +271,15 @@ function fallbackStatus(member: MemberConfig): MemberStatus {
   };
 }
 
-function MemberCard({ member, status }: { member: MemberConfig; status: MemberStatus }) {
+function MemberCard({
+  member,
+  status,
+  refreshToken,
+}: {
+  member: MemberConfig;
+  status: MemberStatus;
+  refreshToken: number;
+}) {
   const queueCounts = status.queue_counts;
   const flags = {
     model_ready: status.flags?.model_ready ?? status.model_ready,
@@ -395,7 +434,42 @@ function MemberCard({ member, status }: { member: MemberConfig; status: MemberSt
         </div>
 
         <Separator />
-        <AgentViewer route={member.route} />
+        <div className="space-y-2">
+          <div>
+            <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Member documents (live)
+            </h4>
+            <p className="text-xs text-muted-foreground">
+              Read-only view of this container&apos;s persistent /data copies. API edits apply to
+              this member only; press Refresh to reload open viewers, or open a viewer to load its
+              latest content.
+            </p>
+          </div>
+          <DocumentViewer
+            route={member.route}
+            kind="agents"
+            title="agent markdown"
+            filename="AGENTS.md"
+            description="Effective AGENTS.md for this member container (role instructions plus the task-guide and project pointers). Loaded live from this container's /data volume."
+            refreshToken={refreshToken}
+          />
+          <DocumentViewer
+            route={member.route}
+            kind="project"
+            title="project description"
+            filename="PROJECT.md"
+            description="Per-member PROJECT.md copy stored at /data/docs/project.md in this container. Loaded live; edits apply to this member only."
+            refreshToken={refreshToken}
+          />
+          <DocumentViewer
+            route={member.route}
+            kind="tasks-guide"
+            title="tasks guide"
+            filename="how_to_work_with_tasks.md"
+            description="Per-member how_to_work_with_tasks.md copy stored at /data/docs/how_to_work_with_tasks.md in this container. Loaded live; edits apply to this member only."
+            refreshToken={refreshToken}
+          />
+        </div>
       </CardContent>
     </Card>
   );
@@ -408,6 +482,7 @@ export default function MembersPage({
   statusLoading,
   configError,
   statusError,
+  refreshToken,
   onRefresh,
 }: MembersPageProps) {
   if (configLoading && !config) {
@@ -536,7 +611,14 @@ export default function MembersPage({
         <div className="space-y-4">
           {configuredMembers.map((member) => {
             const memberStatus = statusByRoute.get(member.route) || fallbackStatus(member);
-            return <MemberCard key={member.route} member={member} status={memberStatus} />;
+            return (
+              <MemberCard
+                key={member.route}
+                member={member}
+                status={memberStatus}
+                refreshToken={refreshToken}
+              />
+            );
           })}
         </div>
       )}

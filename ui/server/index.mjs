@@ -59,6 +59,9 @@ async function main() {
     port,
     uiUser,
     uiPass,
+    gatewayUrl,
+    memberApiToken: token,
+    requestTimeoutMs,
   });
 
   let listening;

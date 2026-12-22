@@ -88,24 +88,44 @@ from the project root.
   `/data/state.db`.
 - Persistent paths:
   - `/workspace` ← `.factory/members/<route>/workspace` (private per-member files)
-  - `/data` ← `.factory/members/<route>/data` (SQLite, Pi session/agent state, SSH
-    keys, Playwright cache)
+  - `/data` ← `.factory/members/<route>/data` (SQLite, Pi session/agent state,
+    persistent `pi-agent/AGENTS.md`, `docs/project.md`,
+    `docs/how_to_work_with_tasks.md`, SSH keys, Playwright cache)
 - Member API (`Authorization: Bearer $MEMBER_API_TOKEN`):
   - `GET /health` (unauthenticated liveness)
   - `GET /api/v1/status`
   - `POST /api/v1/tasks`, `GET /api/v1/tasks`, `GET /api/v1/tasks/:id`,
     `GET /api/v1/tasks/:id/wait`, `POST /api/v1/tasks/:id/cancel`
-  - `POST /api/v1/session/reset`
+  - `GET|PUT /api/v1/files/agents-md`, `GET|PUT /api/v1/files/project-md`,
+    `GET|PUT /api/v1/files/tasks-guide` (exposed through nginx as
+    `/v1/<route>/files/...`; JSON `{"content":"..."}` for `PUT`, response
+    `{"file","filename","content"}`; 256 KiB limit, UTF-8 Markdown validation,
+    non-empty/whitespace-only rejected, atomic writes, consistent JSON errors; no
+    content/token logging; GET/PUT only, other methods 405)
+  - `POST /api/v1/session/reset` (no reset/rollback endpoint for documents)
   - Task statuses: `queued | running | done | failed | cancelled | interrupted`
   - `result` (JSON from `report_result`), `final_text` (last assistant message), and
     `error` are stored in SQLite and returned by the task API.
-- Each member gets its own instruction file staged as `/data/pi-agent/AGENTS.md` with
-  pointers to the task guide and project description, in this order:
+- Each member gets its own instruction file seeded into `/data/pi-agent/AGENTS.md`
+  only when missing (API edits preserved on restart) with pointers to the task guide
+  and project description, in this order:
   1. `Please read how to work with tasks here: /var/how_to_work_with_tasks.md`
   2. `Project details are available in /var/project.md`
-- `.factory/PROJECT.md` is mounted read-only at `/var/project.md` (`PROJECT_FILE`);
-  `.factory/how_to_work_with_tasks.md` is mounted read-only at
-  `/var/how_to_work_with_tasks.md` (`TASKS_GUIDE_FILE`).
+  `PUT .../agents-md` strips existing canonical pointer lines and appends this exact
+  block once (blank line separation, trailing newline); submitting a full effective
+  file is idempotent and pointer-only content is rejected.
+- Per-container document copies live at `/data/docs/project.md` and
+  `/data/docs/how_to_work_with_tasks.md`. The entrypoint seeds missing copies from
+  read-only mounts `/seed/PROJECT.md` (`PROJECT_SEED_FILE`) and
+  `/seed/how_to_work_with_tasks.md` (`TASKS_GUIDE_SEED_FILE`) and preserves existing
+  copies on restart. `/var/project.md` (`PROJECT_FILE`) and
+  `/var/how_to_work_with_tasks.md` (`TASKS_GUIDE_FILE`) remain the agent-facing paths
+  and are symlinks to the per-container copies.
+- `PiRunner` detects changes to `/data/pi-agent/AGENTS.md` and rebuilds/reloads the
+  cached agent session/resource loader on the next task while preserving the
+  persisted Pi session manager/id, so document API edits apply without session reset
+  or container restart. `PROJECT.md`/`how_to_work_with_tasks.md` are read at task
+  runtime from `/var/...`.
 - Optional per member: `PLAYWRIGHT=1` installs Chromium into `/data/playwright` on
   first start; `GIT_ACCESS=1` configures SSH/repo access, otherwise git is denied by
   a PATH shim. Full env/API reference: `docker/team-member/README.md`.
@@ -125,12 +145,17 @@ Validation runs before Docker changes:
   `UI_USER`, and `UI_PASS` (the HTTP Basic auth login for the UI; password is never
   printed/logged/snapshotted).
 - `.factory/PROJECT.md` is mandatory: regular, non-empty (whitespace-only rejected),
-  no secrets. Mounted read-only into every member at `/var/project.md`; changes recreate
-  all member containers while preserving workspace and `/data`.
+  no secrets. Mounted read-only into every member as a seed at `/seed/PROJECT.md`
+  (`PROJECT_SEED_FILE=/seed/PROJECT.md`); `PROJECT_FILE=/var/project.md` stays the
+  agent-facing symlink to `/data/docs/project.md`. Seed content participates in the
+  member spec hash (changes recreate member containers while preserving workspace and
+  `/data`, so existing per-container copies survive unless data is deleted).
 - `.factory/how_to_work_with_tasks.md` is mandatory (shipped file): regular,
-  non-empty; mounted read-only at `/var/how_to_work_with_tasks.md` with env
-  `TASKS_GUIDE_FILE=/var/how_to_work_with_tasks.md`; content participates in the member
-  spec hash.
+  non-empty; mounted read-only at `/seed/how_to_work_with_tasks.md` with env
+  `TASKS_GUIDE_SEED_FILE=/seed/how_to_work_with_tasks.md`;
+  `TASKS_GUIDE_FILE=/var/how_to_work_with_tasks.md` stays the agent-facing symlink to
+  `/data/docs/how_to_work_with_tasks.md`; content participates in the member spec
+  hash.
 - `.factory/global_config.yaml` requires global `provider` and at least one member.
   Member keys are route names matching `^[a-z0-9][a-z0-9-]*$`; `nginx` is reserved.
   Supported member keys: `model`, `instruction_file`, `playwright`, `git_access`,
@@ -147,8 +172,10 @@ Reconciliation is idempotent:
   Config/image/`PROJECT.md`/`how_to_work_with_tasks.md`/instruction hashes determine
   whether a container is kept, started, or recreated. Removed members have stale
   containers removed while their data dirs are kept.
-- A sanitized UI snapshot is written under `.factory/ui-data/` (flow, `PROJECT.md`,
-  sanitized member settings without git keys, per-member effective `AGENTS.md`).
+- A sanitized UI snapshot is written under `.factory/ui-data/` (install-time flow,
+  factory `PROJECT.md`, sanitized member settings without git keys). Member documents
+  on the Members page are fetched live from member APIs through the UI backend, not
+  from the snapshot.
 - `.factory/members-map.yaml` and `.factory/nginx/members.conf` are written atomically.
 - `factory-ui` is started before nginx reload so Docker DNS resolves it.
 - Install verifies Docker health, `/health` and authenticated `/status` through nginx
@@ -160,7 +187,8 @@ Reconciliation is idempotent:
 - Image `nginx:1.27-alpine`, container `factory-nginx` on `factory-net`, host bind
   `127.0.0.1:9000:80`.
 - Generated config `.factory/nginx/members.conf`:
-  - `/v1/<route>/...` → `http://factory-<route>:8080/api/v1/...`
+  - `/v1/<route>/...` → `http://factory-<route>:8080/api/v1/...` (includes task,
+    status, session, and `/files/...` document endpoints)
   - `= /v1/<route>/health` → `http://factory-<route>:8080/health`
   - `/ui/` → `http://factory-ui:3000/` (prefix stripped)
   - `/ui` and `/` → 302 redirect to `/ui/`
@@ -189,10 +217,19 @@ Reconciliation is idempotent:
     settings, provider, and rendered `PROJECT.md`. No agent markdown here.
   - **Members** (`/members`): all members with health (`healthy`/`degraded`/
     `unreachable`), busy/idle, current task status/message/start, queue counts,
-    flags, last updated; each card can load only that member's effective `AGENTS.md`
-    (role instructions plus both pointer lines).
+    flags, last updated; each card has read-only live viewers for that member's
+    `AGENTS.md` (effective role instructions plus both pointer lines), `PROJECT.md`,
+    and `how_to_work_with_tasks.md` with rendered/raw modes, loading/error/retry
+    states, and a per-container description. Pressing **Refresh** increments a
+    refresh token so open viewers reload live content; closed viewers fetch fresh
+    content on next open.
 - Backend endpoints (read-only): `GET /health`, `GET /api/ui/config`,
-  `GET /api/ui/status`, `GET /api/ui/members/:route/agents`.
+  `GET /api/ui/status`, `GET /api/ui/members/:route/agents`,
+  `GET /api/ui/members/:route/project`, `GET /api/ui/members/:route/tasks-guide`.
+  The document endpoints fetch live `GET /v1/<route>/files/...` from the member
+  through nginx with backend-only `MEMBER_API_TOKEN`, a bounded timeout, and JSON
+  error mapping (`404` unknown route/missing doc, `502` upstream unavailable,
+  `504` timeout) with no snapshot fallback and no token/secret leakage.
 - Status poller: immediate poll at startup (with retry while nginx starts), then every
   60s (default; `UI_POLL_INTERVAL_MS` env can override) without overlapping polls.
   Calls members through nginx with `Authorization: Bearer $MEMBER_API_TOKEN` and a
@@ -200,9 +237,11 @@ Reconciliation is idempotent:
   refresh.
 - Static UI data is a deployment snapshot: editing `.factory/flow.yaml`,
   `.factory/PROJECT.md`, `.factory/global_config.yaml`, or role instructions does
-  **not** update the UI live; rerun `.factory/install.sh` to regenerate
-  `.factory/ui-data` and recreate `factory-ui` if its snapshot or image changed.
-  Member statuses remain live via polling.
+  **not** update the UI snapshot (config/Flow page) live; rerun
+  `.factory/install.sh` to regenerate `.factory/ui-data` and recreate `factory-ui`
+  if its snapshot or image changed. Member statuses poll live and member documents
+  load live per member via the document endpoints; per-member document API edits are
+  visible on Refresh without redeploying.
 - Installer verifies UI health by checking unauthenticated `/ui/` and
   `/api/ui/config` return 401 and Basic-auth requests return 200; `/health` remains
   unauthenticated for Docker healthchecks.
@@ -218,9 +257,11 @@ Reconciliation is idempotent:
 - `.factory/how_to_work_with_tasks.md`: shared guide explaining
   `report_result({outcome, summary, artifacts?})`, status lifecycle, SQLite fields,
   and API result fields; referenced from both member and manager `AGENTS.md`.
-- `templates/manager-AGENTS.md`: manager instructions (delegation API, workspace
-  handoff, flow execution, human-owned stages, task tracking/external communication,
-  safety). Paths reference the factory home `.factory/`; ends with
+- `templates/manager-AGENTS.md`: manager instructions (delegation API, member
+  document editing API with curl examples/pointer behavior/per-container semantics,
+  workspace handoff, flow execution, human-owned stages, task
+  tracking/external communication, safety). Paths reference the factory home
+  `.factory/`; ends with
   `Please read how to work with tasks here: .factory/how_to_work_with_tasks.md`
   followed by final line `Project details are available in .factory/PROJECT.md`.
 - `templates/flow.yaml`: workflow template. Every stage requires `owner: member`
@@ -266,7 +307,9 @@ exits non-zero. Removes `factory-net` when present (fails if in use by unrelated
 containers; never removes unrelated containers). Deletes only the runtime state
 inside `.factory/`:
 
-- `.factory/members/` (member workspaces, SQLite/Pi sessions, keys, Playwright cache)
+- `.factory/members/` (member workspaces, SQLite/Pi sessions, per-container
+  document copies under `/data/docs` and `/data/pi-agent/AGENTS.md`, keys, Playwright
+  cache; deleting removes overrides so a fresh install reseeds from host inputs)
 - `.factory/nginx/` (generated config)
 - `.factory/ui-data/` (UI snapshot)
 - `.factory/members-map.yaml`

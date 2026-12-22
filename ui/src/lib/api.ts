@@ -1,4 +1,11 @@
-import type { AgentResponse, StatusSnapshot, UiConfig } from './types';
+import type {
+  AgentResponse,
+  MemberDocumentResponse,
+  ProjectResponse,
+  StatusSnapshot,
+  TasksGuideResponse,
+  UiConfig,
+} from './types';
 
 export class ApiError extends Error {
   status: number | null;
@@ -49,6 +56,25 @@ export function fetchStatus(): Promise<StatusSnapshot> {
   return fetchJson<StatusSnapshot>('/api/ui/status');
 }
 
+export type MemberDocumentKind = 'agents' | 'project' | 'tasks-guide';
+
+export function fetchMemberDocument(
+  route: string,
+  kind: MemberDocumentKind,
+): Promise<MemberDocumentResponse> {
+  return fetchJson<MemberDocumentResponse>(
+    `/api/ui/members/${encodeURIComponent(route)}/${kind}`,
+  );
+}
+
 export function fetchMemberAgents(route: string): Promise<AgentResponse> {
-  return fetchJson<AgentResponse>(`/api/ui/members/${encodeURIComponent(route)}/agents`);
+  return fetchMemberDocument(route, 'agents');
+}
+
+export function fetchMemberProject(route: string): Promise<ProjectResponse> {
+  return fetchMemberDocument(route, 'project');
+}
+
+export function fetchMemberTasksGuide(route: string): Promise<TasksGuideResponse> {
+  return fetchMemberDocument(route, 'tasks-guide');
 }

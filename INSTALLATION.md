@@ -367,13 +367,15 @@ startup; first install can take several minutes. Do not kill it prematurely.
 Notes:
 
 - UI snapshot/redeploy rule: `factory-ui` reads `.factory/ui-data/` (sanitized flow,
-  `PROJECT.md`, member metadata/settings, per-member effective `AGENTS.md`) at startup
-  only. Changes to `.factory/flow.yaml`, `.factory/PROJECT.md`,
+  install-time factory `PROJECT.md`, member metadata/settings) at startup only.
+  Changes to `.factory/flow.yaml`, `.factory/PROJECT.md`,
   `.factory/global_config.yaml`, or role instruction files under `.factory/` are
-  **not** live in the UI; rerun `.factory/install.sh` after changes to regenerate the
-  snapshot and recreate `factory-ui` when changed. An unchanged rerun keeps the
-  existing `factory-ui` container. Member statuses poll live every 60 seconds and do
-  not need a redeploy.
+  **not** live in the UI snapshot (Flow/config); rerun `.factory/install.sh` after
+  changes to regenerate the snapshot and recreate `factory-ui` when changed. An
+  unchanged rerun keeps the existing `factory-ui` container. Member statuses poll live
+  every 60 seconds, and the Members page loads each member's three documents live from
+  that container through the UI backend; pressing **Refresh** reloads open document
+  viewers (per-member document API edits need no redeploy).
 - `factory-ui` has no host port, mounts only `.factory/ui-data:/ui-data:ro`, receives
   `MEMBER_API_TOKEN` as backend-only env, and uses `GATEWAY_URL=http://factory-nginx`.
   Never put secrets in UI inputs; responses and built assets must not contain tokens
@@ -404,7 +406,8 @@ reachability at `GET /` and `GET /api/ui/config`. Still verify the actual payloa
   `.factory/.env`) — Flow page (stage outline, stage/member settings without
   secrets, provider, rendered `PROJECT.md`, human vs member ownership) and Members
   page (`/ui/members` — health/busy/current task/queue/flags and each member's own
-  effective agent markdown). Without login the UI returns 401.
+  live `AGENTS.md`, `PROJECT.md`, and `how_to_work_with_tasks.md`; press Refresh to
+  reload open viewers). Without login the UI returns 401.
 - Health (no auth): `GET /v1/<route>/health` → `200 {"ok":true}`
 - Status (auth required): `GET /v1/<route>/status` with header
   `Authorization: Bearer <MEMBER_API_TOKEN>` (read from `.factory/.env`; do not
@@ -420,17 +423,29 @@ For each member confirm in the status JSON:
 
 Also confirm project description and task-guide wiring:
 
-- every member container has `PROJECT.md` mounted read-only at `/var/project.md`
-  (same content as host `.factory/PROJECT.md`) and env `PROJECT_FILE=/var/project.md`;
-- every member container has `how_to_work_with_tasks.md` mounted read-only at
-  `/var/how_to_work_with_tasks.md` (same content as host
-  `.factory/how_to_work_with_tasks.md`) and env
-  `TASKS_GUIDE_FILE=/var/how_to_work_with_tasks.md`;
-- every member's staged `/data/pi-agent/AGENTS.md` has its role instructions followed
-  by a blank line and `Please read how to work with tasks here:
-  /var/how_to_work_with_tasks.md`, then a blank line and the final line
-  `Project details are available in /var/project.md`; neither referenced file's
-  content is embedded in `AGENTS.md`.
+- host `.factory/PROJECT.md` and `.factory/how_to_work_with_tasks.md` are mounted
+  read-only into each member as seed files at `/seed/PROJECT.md` and
+  `/seed/how_to_work_with_tasks.md` (env `PROJECT_SEED_FILE=/seed/PROJECT.md`,
+  `TASKS_GUIDE_SEED_FILE=/seed/how_to_work_with_tasks.md`); the member entrypoint
+  copies them only when missing into persistent per-container
+  `/data/docs/project.md` and `/data/docs/how_to_work_with_tasks.md`;
+- `/var/project.md` and `/var/how_to_work_with_tasks.md` are symlinks to those
+  per-container copies; env `PROJECT_FILE=/var/project.md` and
+  `TASKS_GUIDE_FILE=/var/how_to_work_with_tasks.md` stay unchanged;
+- every member's `/data/pi-agent/AGENTS.md` is seeded from the role instruction file
+  only when missing, preserved across restarts, and always contains its role
+  instructions followed by a blank line, `Please read how to work with tasks here:
+  /var/how_to_work_with_tasks.md`, a blank line, and the final line
+  `Project details are available in /var/project.md` (trailing newline, no duplicate
+  pointer lines); neither referenced file's content is embedded in `AGENTS.md`;
+- the per-member document API through nginx (`GET|PUT /v1/<route>/files/agents-md`,
+  `.../project-md`, `.../tasks-guide`, authenticated with
+  `Authorization: Bearer <MEMBER_API_TOKEN>`) updates only that member's persistent
+  copies. Host `.factory/PROJECT.md`, `.factory/how_to_work_with_tasks.md`, role
+  files, and other members remain unchanged. Edits survive `docker restart` and
+  install reruns that keep `/data`; `.factory/delete.sh` removes member data so a
+  fresh install reseeds. `PUT .../agents-md` applies to the next task automatically
+  without `/session/reset` or container restart.
 
 If anything is wrong: inspect logs (never print secrets), explain the issue to the
 user, agree on the fix, rerun `.factory/install.sh` (and restart if needed), and
@@ -542,9 +557,11 @@ UI snapshot updates (and mention this to the user). Ask the user to review/final
     `UI_USER`/`UI_PASS` from `.factory/.env`, never print the password);
   - generated `.factory/members-map.yaml` path and configured route names;
   - manager `AGENTS.md` at the project root; `.factory/flow.yaml`,
-    `.factory/PROJECT.md` (canonical project rules, available to members read-only
-    at `/var/project.md`), and `.factory/how_to_work_with_tasks.md`; and the
-    configured task tracker/external communication setup;
+    `.factory/PROJECT.md` (canonical host project rules; seeded into each member's
+    persistent per-container copy at `/var/project.md` and editable per container via
+    the member document API without changing the host file), and
+    `.factory/how_to_work_with_tasks.md`; and the configured task
+    tracker/external communication setup;
   - the project root is a regular non-git folder containing `AGENTS.md` + `.factory/`;
     create product files in the project root, not inside `.factory/`;
   - the manager is responsible for external work communication (Jira/chat/tracker/etc.);
@@ -556,7 +573,9 @@ UI snapshot updates (and mention this to the user). Ask the user to review/final
   - project directory and `.factory/` factory home paths, and emergency stop path;
   - how to update: edit files under `.factory/` (`global_config.yaml`, instructions,
     `PROJECT.md`, `flow.yaml`, `.env`) and rerun `.factory/install.sh` from the project
-    root (data preserved; UI snapshot/container refreshes only on rerun);
+    root (data preserved; UI snapshot/container refreshes only on rerun). For
+    per-member document edits use the member document API (see manager `AGENTS.md`);
+    those persist in member `/data` and are not overwritten by install reruns;
   - `.factory/delete.sh` fully wipes managed containers (including `factory-ui`) and
     factory runtime state under `.factory/` (`members/`, `nginx/`, `ui-data/`,
     `members-map.yaml`) — do not run unless the user explicitly asks; it preserves

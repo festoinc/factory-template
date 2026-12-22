@@ -32,11 +32,13 @@ docker run -d --name member \
   -e INSTRUCTION_FILE=/var/ok.md \
   -e PROJECT_FILE=/var/project.md \
   -e TASKS_GUIDE_FILE=/var/how_to_work_with_tasks.md \
+  -e PROJECT_SEED_FILE=/seed/PROJECT.md \
+  -e TASKS_GUIDE_SEED_FILE=/seed/how_to_work_with_tasks.md \
   -v member-data:/data \
   -v ./workspace:/workspace \
   -v ./roles/developer.md:/var/ok.md:ro \
-  -v ./PROJECT.md:/var/project.md:ro \
-  -v ./how_to_work_with_tasks.md:/var/how_to_work_with_tasks.md:ro \
+  -v ./PROJECT.md:/seed/PROJECT.md:ro \
+  -v ./how_to_work_with_tasks.md:/seed/how_to_work_with_tasks.md:ro \
   team-member:phase1
 ```
 
@@ -53,9 +55,11 @@ docker run -d --name member \
 | `GIT_SSH_KEY_FILE` | — | Path to a private key file inside the container (alternative to `GIT_SSH_KEY`, used only when `GIT_ACCESS=1`). Copied to `/data/ssh/id_key` mode `0600`. |
 | `GIT_REPO` | — | Clone URL cloned into `/workspace` only if `GIT_ACCESS=1` and `/workspace` is empty. Ignored with a warning when `GIT_ACCESS=0`. |
 | `API_TOKEN` | — | Bearer token for `/api/v1/*`. If unset/empty, every `/api/v1/*` request returns `503` (no open mode). |
-| `INSTRUCTION_FILE` | — | Path inside container to the role instruction file. Copied to `/data/pi-agent/AGENTS.md`; missing file fails startup fast. |
-| `PROJECT_FILE` | — | Path inside container to the read-only project description (installed members use `/var/project.md`). Must exist, be a regular file, and be readable when set, otherwise startup fails fast. Its content is **not** concatenated into `AGENTS.md`; instead the entrypoint appends the pointer line `Project details are available in <PROJECT_FILE>` after a blank line in the staged `/data/pi-agent/AGENTS.md`. If `INSTRUCTION_FILE` is unset, it creates `AGENTS.md` with the pointer line. When unset, no project pointer line is added (standalone behavior unchanged). |
-| `TASKS_GUIDE_FILE` | — | Path inside container to the read-only task/result guide (installed members use `/var/how_to_work_with_tasks.md`). Validated like `PROJECT_FILE`. Adds the pointer line `Please read how to work with tasks here: <TASKS_GUIDE_FILE>` to the staged `/data/pi-agent/AGENTS.md` before the project pointer line. |
+| `INSTRUCTION_FILE` | — | Path inside container to the role instruction file. Copied to `/data/pi-agent/AGENTS.md` only when that persistent file is missing (existing API edits are preserved on restart); missing file fails startup fast. |
+| `PROJECT_FILE` | — | Agent-facing project description path (installed members use `/var/project.md`). When set, the entrypoint makes it a symlink to `/data/docs/project.md` and validates it is readable; pointer line `Project details are available in <PROJECT_FILE>` is normalized into `AGENTS.md`. |
+| `TASKS_GUIDE_FILE` | — | Agent-facing task/result guide path (installed members use `/var/how_to_work_with_tasks.md`). When set, symlinked to `/data/docs/how_to_work_with_tasks.md` and validated; adds `Please read how to work with tasks here: <TASKS_GUIDE_FILE>` before the project pointer line. |
+| `PROJECT_SEED_FILE` | — | Read-only host seed mount for the project description (installed members use `/seed/PROJECT.md`). Validated as a readable regular file when set; copied to `/data/docs/project.md` only when missing (existing copy preserved on restart). |
+| `TASKS_GUIDE_SEED_FILE` | — | Read-only host seed mount for the tasks guide (installed members use `/seed/how_to_work_with_tasks.md`). Validated/copied like `PROJECT_SEED_FILE` to `/data/docs/how_to_work_with_tasks.md`. |
 | `PORT` | `8080` | HTTP listen port. |
 | `WORKSPACE` | `/workspace` | Agent working directory and repository mount point. |
 | `DATA_DIR` | `/data` | Persistent state root (SQLite, Pi agent/session state, SSH key/known_hosts, Playwright cache). |
@@ -66,14 +70,14 @@ Notes:
 - `GIT_ACCESS=0` skips key/known_hosts setup and clone, and creates a `git` shim under `/opt/no-git` prepended to `PATH` (plus a `/usr/local/bin/git` symlink so later `docker exec` commands also fail). The image cannot hide a `.git` directory or credentials mounted into `/workspace`.
 - `GIT_ACCESS=1` installs the SSH key (if provided), prepares `/data/ssh/known_hosts` for `github.com`, `gitlab.com`, and `bitbucket.org` via `ssh-keyscan` (best effort), sets `GIT_SSH_COMMAND` with `IdentitiesOnly=yes` / `UserKnownHostsFile` / `StrictHostKeyChecking=accept-new`, adds `safe.directory` for the workspace, sets default commit identity if absent, and clones `GIT_REPO` into an empty workspace. A populated workspace is never overwritten.
 - `PLAYWRIGHT=1` exports `PLAYWRIGHT_BROWSERS_PATH=$DATA_DIR/playwright` and, if `.ready` is absent, runs `npx --no-install playwright install --with-deps chromium`; on success it writes `.ready`. On failure it logs the error and the server continues with `playwright_ready: false`. Subsequent starts with the same `/data` reuse the cache.
-- Persistent state is kept under `/data`; workspace files live under `/workspace`.
-- `PROJECT_FILE` (installed as `/var/project.md`, bind-mounted read-only from the host `PROJECT.md`) is the project-wide description/rules file. The entrypoint validates it and appends the pointer line to the staged `/data/pi-agent/AGENTS.md`: `Project details are available in /var/project.md`, separated from the role instructions/previous pointer line by a blank line. It handles role files without a trailing newline and never duplicates pointer lines on restarts. `PROJECT.md` content is not embedded in `AGENTS.md`; members read `/var/project.md` on demand. If `PROJECT_FILE` is set without `INSTRUCTION_FILE`, `AGENTS.md` is created containing the pointer line.
-- `TASKS_GUIDE_FILE` (installed as `/var/how_to_work_with_tasks.md`, bind-mounted read-only from the host `how_to_work_with_tasks.md`) explains the `report_result` tool and task status/result fields. The entrypoint appends `Please read how to work with tasks here: /var/how_to_work_with_tasks.md` before the project pointer line in `/data/pi-agent/AGENTS.md`. Its content is not embedded in `AGENTS.md`.
+- Persistent state is kept under `/data`; workspace files live under `/workspace`. Per-container document copies live at `/data/docs/project.md`, `/data/docs/how_to_work_with_tasks.md`, and `/data/pi-agent/AGENTS.md`.
+- `PROJECT_SEED_FILE` (installed as `/seed/PROJECT.md`, read-only host `PROJECT.md` seed) seeds `/data/docs/project.md` only when missing; `PROJECT_FILE` (`/var/project.md`) is a symlink to that copy. The entrypoint normalizes `AGENTS.md` with the pointer line `Project details are available in /var/project.md` after a blank line, without embedding `PROJECT.md` content.
+- `TASKS_GUIDE_SEED_FILE` (installed as `/seed/how_to_work_with_tasks.md`) seeds `/data/docs/how_to_work_with_tasks.md` only when missing; `TASKS_GUIDE_FILE` (`/var/how_to_work_with_tasks.md`) is a symlink to that copy. The entrypoint puts `Please read how to work with tasks here: /var/how_to_work_with_tasks.md` before the project pointer line, separated by a blank line, with no duplicate pointers and a trailing newline. Legacy standalone runs without seed env still work with directly mounted `/var/...` files.
 
 ### Startup sequence (`docker-entrypoint.sh`)
 
-1. Create `$DATA_DIR`, `$DATA_DIR/pi-agent`, and `$WORKSPACE`.
-2. If `PROJECT_FILE` and/or `TASKS_GUIDE_FILE` are set, validate that each exists, is a regular file, and is readable (fail clearly otherwise). If `INSTRUCTION_FILE` is set, copy it to `$DATA_DIR/pi-agent/AGENTS.md` (fail if missing); if unset, an existing staged `AGENTS.md` in `/data` is reused. Then append any missing pointer lines in order: `Please read how to work with tasks here: ${TASKS_GUIDE_FILE}` (when set), then `Project details are available in ${PROJECT_FILE}` (when set), each separated by a blank line, without embedding the referenced file contents. When no instruction file exists, create `AGENTS.md` with the pointer lines.
+1. Create `$DATA_DIR`, `$DATA_DIR/docs`, `$DATA_DIR/pi-agent`, and `$WORKSPACE`.
+2. Validate seed files (`PROJECT_SEED_FILE`, `TASKS_GUIDE_SEED_FILE`) when set; seed missing `$DATA_DIR/docs/project.md` and `$DATA_DIR/docs/how_to_work_with_tasks.md` from them (preserve existing copies on restart), and refresh the agent-facing symlinks at `PROJECT_FILE`/`TASKS_GUIDE_FILE`. If `INSTRUCTION_FILE` is set, copy it to `$DATA_DIR/pi-agent/AGENTS.md` only when missing (fail if source missing); preserve existing `AGENTS.md` otherwise. Always normalize pointer lines idempotently (task-guide pointer first, project pointer last, blank line between, trailing newline, no duplicates), without embedding referenced file contents.
 3. Configure git (`GIT_ACCESS=1`) or install the git deny shim (`GIT_ACCESS=0`).
 4. Install Playwright Chromium if `PLAYWRIGHT=1` and not cached.
 5. `exec node /app/dist/server.js`. The server opens `$DATA_DIR/state.db`, runs migrations, marks leftover `running` tasks as `interrupted`, starts the HTTP listener and single-task worker, and handles `SIGTERM`/`SIGINT` by stopping HTTP, aborting the active run, marking it `interrupted`, closing SQLite, and exiting.
@@ -83,6 +87,7 @@ Notes:
 - Session creation uses `createAgentSession()` with `cwd=$WORKSPACE`, `ModelRuntime.create()` + `setRuntimeApiKey(PROVIDER, PROVIDER_API_KEY)`, and `getModel(PROVIDER, MODEL)`.
 - Persistent agent/session storage lives under `$DATA_DIR/pi-agent`; the Pi session id is stored in SQLite `meta` under `pi_session_id`, reused across tasks and restarts, and only a lazy `AgentSession` is created on the first task.
 - Context isolation: `DefaultResourceLoader` is built with `noContextFiles: true` (and extensions/skills/prompt templates/themes disabled), and `agentsFilesOverride` injects only the staged `$DATA_DIR/pi-agent/AGENTS.md`. A manager/project `AGENTS.md` in `/workspace` is never loaded.
+- Automatic instruction reload: `PiRunner` compares the current `/data/pi-agent/AGENTS.md` content with the cached agent session's snapshot on each task. When it changes (for example via `PUT .../agents-md`), the cached agent session/resource loader is rebuilt on the next task while the persisted `SessionManager`/session id and conversation history are preserved; no session reset or container restart is required. A running task may finish with its starting instructions.
 - Base system prompt (`src/prompts.ts`) explains the member role, workspace, non-interactive constraint, and `report_result`.
 - Active tools: Pi defaults `read`, `bash`, `edit`, `write` plus custom `report_result({ outcome, summary, artifacts? })`. Calling `report_result` stores JSON on the current task row. If never called, `result` stays `null` and `final_text` still stores the last assistant text.
 - One task runs at a time.
@@ -155,6 +160,14 @@ Auth: `Authorization: Bearer <API_TOKEN>` on every `/api/v1/*` request.
 | `POST` | `/api/v1/tasks/:id/cancel` | Requests cancellation and returns the task record (`404` if unknown). A queued task becomes `cancelled`; a running task aborts the active Pi run and becomes `cancelled`; terminal tasks are returned unchanged. |
 | `GET` | `/api/v1/status` | Member status (no secrets): `model_ready`, `provider`, `model`, `git_access`, `playwright_enabled`, `playwright_ready`, `busy`, `current_task_id`, `queue_counts` (`queued/running/done/failed/cancelled/interrupted`), top-level `queued`/`running` counts, `session_id`, `workspace`, `uptime` (seconds). |
 | `POST` | `/api/v1/session/reset` | Starts a fresh Pi session id (old session file kept under `/data`); returns `200 {"session_id":"..."}`. Returns `409` while a task is running. |
+| `GET` | `/api/v1/files/agents-md` | Returns effective `AGENTS.md` (`{file,filename,content}`) or `404 {"error":"not found"}`. |
+| `PUT` | `/api/v1/files/agents-md` | Body `{"content":"..."}`. Strips existing canonical pointer lines and appends the exact pointer block once (blank line separation, trailing newline); idempotent; rejects pointer-only/empty content with `400`; returns effective content. |
+| `GET` | `/api/v1/files/project-md` | Returns per-container `/data/docs/project.md` or `404`. |
+| `PUT` | `/api/v1/files/project-md` | Writes non-empty UTF-8 content verbatim atomically to `/data/docs/project.md` and returns it. |
+| `GET` | `/api/v1/files/tasks-guide` | Returns per-container `/data/docs/how_to_work_with_tasks.md` or `404`. |
+| `PUT` | `/api/v1/files/tasks-guide` | Writes non-empty UTF-8 content verbatim atomically to `/data/docs/how_to_work_with_tasks.md` and returns it. |
+
+Document API notes: all `/api/v1/files/:kind` routes use the same bearer auth/503 behavior; only `GET`/`PUT` are allowed (`405` otherwise); unknown kind returns `404`; `PUT` body must be a JSON object with string `content`, valid UTF-8 without NUL bytes, non-empty/non-whitespace-only (for `agents-md` checked after stripping canonical pointer lines), and at most 256 KiB (`413`); writes use temp file + rename mode `0644`; errors are JSON `{"error":"..."}`; content and tokens are never logged. Document API paths map through nginx from `/v1/<route>/files/...` to `/api/v1/files/...`.
 
 Example:
 
@@ -179,6 +192,6 @@ npm run build
 npm test
 ```
 
-`test/smoke.mjs` is an HTTP-level and unit smoke suite with no real model calls. Most lifecycle tests use an injected fake Pi runner; one integration test runs the real `PiRunner`/SDK loop against a local mock OpenAI-compatible HTTP endpoint (via `models.json`) to verify `report_result`, staged-instruction prompt injection, model workspace-`AGENTS.md` exclusion, and persisted Pi session reuse across a server restart. The suite also covers config validation, SQLite migrations/queries/recovery, auth (unset token, missing/wrong token), request validation, task lifecycle (queued → running → done/failed/cancelled/interrupted), idempotency, DB-as-source-of-truth verification, wait timeout, queued/running cancellation, session reset and meta persistence, restart resume/interruption behavior, missing/invalid model handling, and secret redaction.
+`test/smoke.mjs` is an HTTP-level and unit smoke suite with no real model calls. Most lifecycle tests use an injected fake Pi runner; integration tests run the real `PiRunner`/SDK loop against a local mock OpenAI-compatible HTTP endpoint (via `models.json`) to verify `report_result`, staged-instruction prompt injection, model workspace-`AGENTS.md` exclusion, persisted Pi session reuse across restart, and automatic instruction reload after `PUT .../agents-md` without session reset/restart. The suite also covers config validation, SQLite migrations/queries/recovery, auth (unset token, missing/wrong token), request validation, task lifecycle (queued → running → done/failed/cancelled/interrupted), idempotency, DB-as-source-of-truth verification, wait timeout, queued/running cancellation, session reset and meta persistence, restart resume/interruption behavior, missing/invalid model handling, secret redaction, and the document API (auth/methods/validation/limits/pointer idempotency/missing docs/per-container isolation/no content or token leakage).
 
 A real-provider end-to-end task requires valid provider credentials and is intentionally not part of the default smoke suite.

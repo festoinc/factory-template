@@ -31,6 +31,7 @@ export default function App() {
   const [statusError, setStatusError] = useState<string | null>(null);
 
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshToken, setRefreshToken] = useState(0);
   const statusInFlight = useRef(false);
   const configInFlight = useRef(false);
   const mounted = useRef(true);
@@ -84,6 +85,7 @@ export default function App() {
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
+    setRefreshToken((value) => value + 1);
     try {
       await Promise.all([loadConfig(), loadStatus()]);
     } finally {
@@ -123,7 +125,7 @@ export default function App() {
                 Last updated:{' '}
                 <span className="font-medium text-foreground">{formatDateTime(lastUpdated)}</span>
               </div>
-              <div>Auto-refresh every 60s</div>
+              <div>Status auto-refreshes every 60s; Refresh reloads open documents</div>
             </div>
             <Button
               type="button"
@@ -131,7 +133,7 @@ export default function App() {
               size="sm"
               onClick={() => void handleRefresh()}
               disabled={refreshing}
-              aria-label="Refresh configuration and status"
+              aria-label="Refresh configuration, status, and open member documents"
             >
               <RefreshCw
                 className={refreshing ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'}
@@ -172,6 +174,7 @@ export default function App() {
                 statusLoading={statusLoading}
                 configError={configError}
                 statusError={statusError}
+                refreshToken={refreshToken}
                 onRefresh={() => void handleRefresh()}
               />
             }
@@ -181,8 +184,9 @@ export default function App() {
       </main>
 
       <footer className="mx-auto max-w-6xl px-4 pb-8 text-xs text-muted-foreground sm:px-6">
-        View-only local UI. Configuration, flow, and agent markdown come from the deployment
-        snapshot; rerun .factory/install.sh to update them.
+        View-only local UI. Configuration and flow come from the deployment snapshot; rerun
+        .factory/install.sh to update them. Member documents on the Members page are loaded live
+        from each member container; press Refresh to reload open viewers.
       </footer>
     </div>
   );

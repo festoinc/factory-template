@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
@@ -9,6 +10,7 @@ import { loadSnapshot } from '../server/snapshot.mjs';
 
 const tempDirs = [];
 const servers = [];
+const upstreamServers = [];
 const TEST_UI_USER = 'test-user';
 const TEST_UI_PASS = 'test-pass';
 
@@ -28,6 +30,10 @@ afterEach(async () => {
   while (servers.length > 0) {
     const item = servers.pop();
     await item.close();
+  }
+  while (upstreamServers.length > 0) {
+    const server = upstreamServers.pop();
+    await new Promise((resolve) => server.close(resolve));
   }
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop(), { recursive: true, force: true });
@@ -53,12 +59,82 @@ async function request(baseUrl, pathname, options = {}) {
   return { status: response.status, headers: response.headers, text, json };
 }
 
-async function createFixtureServer() {
+async function startMockMemberUpstream({ token, documents, state }) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    requests.push({
+      method: req.method,
+      path: url.pathname,
+      auth: req.headers.authorization || null,
+    });
+
+    const finish = () => {
+      if (state.fail) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'upstream internal failure' }));
+        return;
+      }
+      const match = /^\/v1\/([^/]+)\/files\/([^/]+)$/.exec(url.pathname);
+      if (!match) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not found' }));
+        return;
+      }
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const route = decodeURIComponent(match[1]);
+      const kind = match[2];
+      const kindToField = {
+        'agents-md': 'agents',
+        'project-md': 'project',
+        'tasks-guide': 'tasks-guide',
+      };
+      const field = kindToField[kind];
+      const routeDocs = documents.get(route);
+      if (!field || !routeDocs || typeof routeDocs[field] !== 'string') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not found' }));
+        return;
+      }
+      const filenames = {
+        'agents-md': 'AGENTS.md',
+        'project-md': 'PROJECT.md',
+        'tasks-guide': 'how_to_work_with_tasks.md',
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({ file: kind, filename: filenames[kind], content: routeDocs[field] }),
+      );
+    };
+
+    if (state.delayMs > 0) {
+      const timer = setTimeout(finish, state.delayMs);
+      req.on('close', () => clearTimeout(timer));
+      return;
+    }
+    finish();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  upstreamServers.push(server);
+  const address = server.address();
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    requests,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+async function createFixtureServer(options = {}) {
   const dataDir = makeTempDir('factory-ui-data-');
   const distDir = makeTempDir('factory-ui-dist-');
   const secretToken = 'super-secret-member-token';
   const providerKey = 'super-secret-provider-key';
   const gitKey = '-----BEGIN OPENSSH PRIVATE KEY-----secret';
+  const logs = [];
 
   writeFile(
     dataDir,
@@ -144,6 +220,33 @@ async function createFixtureServer() {
   writeFile(distDir, 'assets/app.js', 'console.log("ui");');
   writeFile(distDir, 'assets/app.css', 'body { color: black; }');
 
+  const documents = new Map([
+    [
+      'alpha',
+      {
+        agents:
+          '# Alpha Role\n\nDo alpha work.\n\nPlease read how to work with tasks here: /var/how_to_work_with_tasks.md\n\nProject details are available in /var/project.md\n',
+        project: '# Alpha Project\n\nAlpha-specific project rules.\n',
+        'tasks-guide': '# Alpha Tasks\n\nAlpha-specific tasks guide.\n',
+      },
+    ],
+    [
+      'beta',
+      {
+        agents:
+          '# Beta Role\n\nDo beta work.\n\nPlease read how to work with tasks here: /var/how_to_work_with_tasks.md\n\nProject details are available in /var/project.md\n',
+        project: '# Beta Project\n\nBeta-specific project rules.\n',
+        'tasks-guide': '# Beta Tasks\n\nBeta-specific tasks guide.\n',
+      },
+    ],
+  ]);
+  const upstreamState = { fail: false, delayMs: 0 };
+  const upstream = await startMockMemberUpstream({
+    token: secretToken,
+    documents,
+    state: upstreamState,
+  });
+
   const snapshot = loadSnapshot(dataDir);
   const fakePoller = {
     getStatusSnapshot() {
@@ -166,9 +269,19 @@ async function createFixtureServer() {
     distDir,
     uiUser: TEST_UI_USER,
     uiPass: TEST_UI_PASS,
+    gatewayUrl: upstream.url,
+    memberApiToken: secretToken,
+    requestTimeoutMs: options.requestTimeoutMs ?? 500,
     host: '127.0.0.1',
     port: 0,
-    logger: { error() {} },
+    logger: {
+      error(message) {
+        logs.push(String(message));
+      },
+      warn(message) {
+        logs.push(String(message));
+      },
+    },
   });
   const listening = await app.listen();
   servers.push(app);
@@ -178,6 +291,10 @@ async function createFixtureServer() {
     providerKey,
     gitKey,
     snapshot,
+    documents,
+    upstream,
+    upstreamState,
+    logs,
   };
 }
 
@@ -200,9 +317,18 @@ test('server requires HTTP Basic auth except for /health', async () => {
     headers: { Authorization: `Basic ${Buffer.from('test-user:wrong').toString('base64')}` },
   });
   assert.equal(wrongPass.status, 401);
+  for (const docPath of [
+    '/api/ui/members/alpha/agents',
+    '/api/ui/members/alpha/project',
+    '/api/ui/members/alpha/tasks-guide',
+  ]) {
+    const unauthDoc = await request(fixture.baseUrl, docPath, { auth: false });
+    assert.equal(unauthDoc.status, 401);
+    assert.equal(unauthDoc.json.error, 'unauthorized');
+  }
 });
 
-test('snapshot loader serves sanitized configuration and per-member agents', async () => {
+test('snapshot loader serves sanitized configuration and live per-member documents', async () => {
   const fixture = await createFixtureServer();
   const configResponse = await request(fixture.baseUrl, '/api/ui/config');
   assert.equal(configResponse.status, 200);
@@ -248,6 +374,7 @@ test('snapshot loader serves sanitized configuration and per-member agents', asy
   const alphaAgents = await request(fixture.baseUrl, '/api/ui/members/alpha/agents');
   assert.equal(alphaAgents.status, 200);
   assert.equal(alphaAgents.json.route, 'alpha');
+  assert.equal(alphaAgents.json.filename, 'AGENTS.md');
   assert.match(alphaAgents.json.content, /# Alpha Role/);
   assert.match(
     alphaAgents.json.content,
@@ -261,10 +388,82 @@ test('snapshot loader serves sanitized configuration and per-member agents', asy
   assert.match(betaAgents.json.content, /# Beta Role/);
   assert.ok(!betaAgents.json.content.includes('Alpha Role'));
 
+  const alphaProject = await request(fixture.baseUrl, '/api/ui/members/alpha/project');
+  assert.equal(alphaProject.status, 200);
+  assert.equal(alphaProject.json.route, 'alpha');
+  assert.equal(alphaProject.json.filename, 'PROJECT.md');
+  assert.match(alphaProject.json.content, /Alpha-specific project rules/);
+  const betaProject = await request(fixture.baseUrl, '/api/ui/members/beta/project');
+  assert.equal(betaProject.status, 200);
+  assert.match(betaProject.json.content, /Beta-specific project rules/);
+
+  const alphaTasks = await request(fixture.baseUrl, '/api/ui/members/alpha/tasks-guide');
+  assert.equal(alphaTasks.status, 200);
+  assert.equal(alphaTasks.json.route, 'alpha');
+  assert.equal(alphaTasks.json.filename, 'how_to_work_with_tasks.md');
+  assert.match(alphaTasks.json.content, /Alpha-specific tasks guide/);
+
+  // All live requests went upstream with the bearer token, never exposing it downstream.
+  assert.ok(fixture.upstream.requests.length >= 5);
+  assert.ok(
+    fixture.upstream.requests.every(
+      (entry) =>
+        entry.auth === `Bearer ${fixture.secretToken}` && entry.path.includes('/files/'),
+    ),
+  );
+  for (const response of [alphaAgents, betaAgents, alphaProject, alphaTasks]) {
+    assert.ok(!response.text.includes(fixture.secretToken));
+    assert.ok(!response.text.includes(fixture.providerKey));
+  }
+
+  // Edits upstream are visible immediately; snapshot PROJECT.md remains install-time.
+  fixture.documents.get('alpha').project = '# Alpha Project\n\nUpdated live project rules.\n';
+  fixture.documents.get('alpha').agents =
+    '# Alpha Role Updated\n\nPlease read how to work with tasks here: /var/how_to_work_with_tasks.md\n\nProject details are available in /var/project.md\n';
+  const updatedProject = await request(fixture.baseUrl, '/api/ui/members/alpha/project');
+  assert.equal(updatedProject.status, 200);
+  assert.match(updatedProject.json.content, /Updated live project rules/);
+  const updatedAgents = await request(fixture.baseUrl, '/api/ui/members/alpha/agents');
+  assert.equal(updatedAgents.status, 200);
+  assert.match(updatedAgents.json.content, /# Alpha Role Updated/);
+  const configAfter = await request(fixture.baseUrl, '/api/ui/config');
+  assert.match(configAfter.json.projectMarkdown, /Project rules and description/);
+  assert.ok(!configAfter.json.projectMarkdown.includes('Updated live project rules'));
+
   const unknownAgents = await request(fixture.baseUrl, '/api/ui/members/unknown/agents');
   assert.equal(unknownAgents.status, 404);
+  const unknownProject = await request(fixture.baseUrl, '/api/ui/members/unknown/project');
+  assert.equal(unknownProject.status, 404);
   const encodedSlash = await request(fixture.baseUrl, '/api/ui/members/alpha%2Fbeta/agents');
   assert.equal(encodedSlash.status, 404);
+
+  // Missing upstream document maps to 404, not a snapshot fallback.
+  fixture.documents.delete('beta');
+  const missingBeta = await request(fixture.baseUrl, '/api/ui/members/beta/project');
+  assert.equal(missingBeta.status, 404);
+  assert.deepEqual(missingBeta.json, { error: 'not found' });
+});
+
+test('live document endpoints map upstream errors and timeouts without leaking secrets', async () => {
+  const fixture = await createFixtureServer({ requestTimeoutMs: 50 });
+  fixture.upstreamState.fail = true;
+  const failed = await request(fixture.baseUrl, '/api/ui/members/alpha/project');
+  assert.equal(failed.status, 502);
+  assert.deepEqual(failed.json, { error: 'member document unavailable' });
+  assert.ok(!failed.text.includes(fixture.secretToken));
+  assert.ok(!failed.text.includes('upstream internal failure'));
+
+  fixture.upstreamState.fail = false;
+  fixture.upstreamState.delayMs = 250;
+  const timedOut = await request(fixture.baseUrl, '/api/ui/members/alpha/agents');
+  assert.equal(timedOut.status, 504);
+  assert.deepEqual(timedOut.json, { error: 'member document request timed out' });
+  assert.ok(!timedOut.text.includes(fixture.secretToken));
+
+  const allLogs = fixture.logs.join('\n');
+  assert.ok(!allLogs.includes(fixture.secretToken));
+  assert.ok(!allLogs.includes(fixture.providerKey));
+  assert.ok(!allLogs.includes('upstream internal failure'));
 });
 
 test('server is read-only and serves built static assets with SPA fallback', async () => {
@@ -290,6 +489,14 @@ test('server is read-only and serves built static assets with SPA fallback', asy
     method: 'DELETE',
   });
   assert.equal(deleteAgents.status, 405);
+  const putProject = await request(fixture.baseUrl, '/api/ui/members/alpha/project', {
+    method: 'PUT',
+  });
+  assert.equal(putProject.status, 405);
+  const postTasksGuide = await request(fixture.baseUrl, '/api/ui/members/alpha/tasks-guide', {
+    method: 'POST',
+  });
+  assert.equal(postTasksGuide.status, 405);
   const putStatus = await request(fixture.baseUrl, '/api/ui/status', { method: 'PUT' });
   assert.equal(putStatus.status, 405);
   const unknownApi = await request(fixture.baseUrl, '/api/ui/unknown');

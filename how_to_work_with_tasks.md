@@ -115,3 +115,26 @@ Task record returned by the API:
 - `status: "done"` means the agent finished its turn — **the manager must still verify
   the declared `outputs` and `acceptance` criteria** before treating the stage as
   accepted. For a `failed`/`interrupted` task, inspect `error`, fix/retry or escalate.
+
+### Editing per-member documents
+
+Each member container also exposes its own persistent copies of three documents
+through the gateway (same `Authorization: Bearer $MEMBER_API_TOKEN` auth):
+
+- `GET|PUT /v1/<route>/files/agents-md` — effective `AGENTS.md` (role instructions
+  plus the required task-guide/project pointers).
+- `GET|PUT /v1/<route>/files/project-md` — that member's `PROJECT.md` copy.
+- `GET|PUT /v1/<route>/files/tasks-guide` — that member's
+  `how_to_work_with_tasks.md` copy.
+
+`PUT` sends JSON `{"content": "..."}` and returns the stored content. Updates are
+per container: they never modify `.factory/PROJECT.md`,
+`.factory/how_to_work_with_tasks.md`, role files, or other members. For `agents-md`
+send role instructions only; the member strips existing canonical pointer lines and
+appends the exact block (`Please read how to work with tasks here:
+/var/how_to_work_with_tasks.md`, blank line, `Project details are available in
+/var/project.md`) once, idempotently. Content must be non-empty UTF-8 Markdown
+(≤256 KiB); errors use JSON `{"error":"..."}`. Updated instructions apply to the
+member's next task automatically without session reset or container restart; there
+is no reset/rollback endpoint. Never print the token or document secrets. See the
+manager `AGENTS.md` for curl examples.

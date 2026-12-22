@@ -123,12 +123,91 @@ function isAuthorized(req, uiUser, uiPass) {
   return safeEqualString(credentials.user, uiUser) && safeEqualString(credentials.pass, uiPass);
 }
 
+const MEMBER_DOCUMENT_ROUTES = new Map([
+  ['agents', { memberPath: 'agents-md', filename: 'AGENTS.md' }],
+  ['project', { memberPath: 'project-md', filename: 'PROJECT.md' }],
+  ['tasks-guide', { memberPath: 'tasks-guide', filename: 'how_to_work_with_tasks.md' }],
+]);
+
+function resolveTimeoutMs(value, fallback = 5000) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.floor(parsed);
+}
+
+async function fetchMemberDocument({
+  gatewayUrl,
+  memberApiToken,
+  route,
+  kind,
+  timeoutMs,
+  fetchImpl,
+}) {
+  const spec = MEMBER_DOCUMENT_ROUTES.get(kind);
+  if (!spec) return { ok: false, status: 404, error: 'not found' };
+  const base = String(gatewayUrl || 'http://factory-nginx').replace(/\/+$/, '');
+  const url = `${base}/v1/${encodeURIComponent(route)}/files/${spec.memberPath}`;
+  const headers = { Accept: 'application/json' };
+  if (typeof memberApiToken === 'string' && memberApiToken.length > 0) {
+    headers.Authorization = `Bearer ${memberApiToken}`;
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  timer.unref?.();
+  try {
+    const response = await fetchImpl(url, {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    if (response.status === 404) {
+      return { ok: false, status: 404, error: 'not found' };
+    }
+    if (response.status !== 200) {
+      return { ok: false, status: 502, error: 'member document unavailable' };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: false, status: 502, error: 'invalid member document response' };
+    }
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      typeof parsed.content !== 'string'
+    ) {
+      return { ok: false, status: 502, error: 'invalid member document response' };
+    }
+    return { ok: true, content: parsed.content };
+  } catch {
+    if (timedOut) {
+      return { ok: false, status: 504, error: 'member document request timed out' };
+    }
+    return { ok: false, status: 502, error: 'member document unavailable' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function createRequestHandler({
   snapshot,
   poller,
   distDir,
   uiUser,
   uiPass,
+  gatewayUrl = 'http://factory-nginx',
+  memberApiToken = '',
+  token = '',
+  requestTimeoutMs = 5000,
+  fetchImpl = fetch,
   logger = console,
 }) {
   if (typeof uiUser !== 'string' || uiUser.length === 0 || typeof uiPass !== 'string' || uiPass.length === 0) {
@@ -136,6 +215,9 @@ export function createRequestHandler({
   }
   const resolvedDistDir = path.resolve(distDir);
   const indexPath = path.join(resolvedDistDir, 'index.html');
+  const documentTimeoutMs = resolveTimeoutMs(requestTimeoutMs);
+  const resolvedMemberApiToken =
+    typeof memberApiToken === 'string' && memberApiToken.length > 0 ? memberApiToken : token;
 
   return async function handleRequest(req, res) {
     try {
@@ -187,22 +269,37 @@ export function createRequestHandler({
         return;
       }
 
-      const agentMatch = /^\/api\/ui\/members\/([^/]+)\/agents\/?$/.exec(pathname);
-      if (agentMatch) {
-        const route = decodePathSegment(agentMatch[1]);
+      const documentMatch =
+        /^\/api\/ui\/members\/([^/]+)\/(agents|project|tasks-guide)\/?$/.exec(pathname);
+      if (documentMatch) {
+        const route = decodePathSegment(documentMatch[1]);
         if (route === null || !snapshot.hasMember(route)) {
           sendJson(res, 404, { error: 'not found' }, headOnly);
           return;
         }
-        const content = snapshot.getAgent(route);
-        if (content === null) {
-          sendJson(res, 404, { error: 'not found' }, headOnly);
+        const kind = documentMatch[2];
+        const spec = MEMBER_DOCUMENT_ROUTES.get(kind);
+        const result = await fetchMemberDocument({
+          gatewayUrl,
+          memberApiToken: resolvedMemberApiToken,
+          route,
+          kind,
+          timeoutMs: documentTimeoutMs,
+          fetchImpl,
+        });
+        if (!result.ok) {
+          if (result.status !== 404 && typeof logger.warn === 'function') {
+            logger.warn(
+              `[factory-ui] member document fetch failed: route=${route} kind=${kind} status=${result.status}`,
+            );
+          }
+          sendJson(res, result.status, { error: result.error }, headOnly);
           return;
         }
         sendJson(
           res,
           200,
-          { route, filename: 'AGENTS.md', content },
+          { route, filename: spec.filename, content: result.content },
           headOnly,
         );
         return;
@@ -270,8 +367,34 @@ export function createRequestHandler({
   };
 }
 
-export function createUiServer({ snapshot, poller, distDir, uiUser, uiPass, host = '0.0.0.0', port = 3000, logger = console }) {
-  const handler = createRequestHandler({ snapshot, poller, distDir, uiUser, uiPass, logger });
+export function createUiServer({
+  snapshot,
+  poller,
+  distDir,
+  uiUser,
+  uiPass,
+  gatewayUrl = 'http://factory-nginx',
+  memberApiToken = '',
+  token = '',
+  requestTimeoutMs = 5000,
+  fetchImpl = fetch,
+  host = '0.0.0.0',
+  port = 3000,
+  logger = console,
+}) {
+  const handler = createRequestHandler({
+    snapshot,
+    poller,
+    distDir,
+    uiUser,
+    uiPass,
+    gatewayUrl,
+    memberApiToken,
+    token,
+    requestTimeoutMs,
+    fetchImpl,
+    logger,
+  });
   const server = http.createServer((req, res) => {
     void handler(req, res);
   });

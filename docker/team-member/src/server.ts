@@ -12,6 +12,13 @@ import {
   type Logger,
 } from "./config.js";
 import { TaskStore, TASK_STATUSES, TERMINAL_STATUSES, type TaskRecord, type TaskStatus } from "./db.js";
+import {
+  MAX_DOCUMENT_BYTES,
+  getDocumentSpec,
+  readDocumentContent,
+  renderEffectiveAgentsMd,
+  writeDocumentAtomic,
+} from "./documents.js";
 import { PiRunner, type Runner } from "./pi-runner.js";
 import { Worker } from "./worker.js";
 
@@ -110,7 +117,13 @@ function readJsonBody(req: IncomingMessage): Promise<BodyResult> {
         finish({ ok: false, status: 413, error: "request body too large" });
         return;
       }
-      const raw = Buffer.concat(chunks).toString("utf8");
+      let raw: string;
+      try {
+        raw = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+      } catch {
+        finish({ ok: false, status: 400, error: "request body must be valid UTF-8" });
+        return;
+      }
       if (raw.trim() === "") {
         finish({ ok: false, status: 400, error: "request body must be JSON" });
         return;
@@ -368,6 +381,77 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
         }
         const sessionId = await runner.resetSession();
         sendJson(res, 200, { session_id: sessionId });
+        return;
+      }
+
+      const fileMatch = /^\/api\/v1\/files\/([^/]+)$/.exec(pathname);
+      if (fileMatch) {
+        if (method !== "GET" && method !== "PUT") {
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        const kind = decodeId(fileMatch[1]);
+        const spec = kind === null ? null : getDocumentSpec(config, kind);
+        if (spec === null) {
+          sendJson(res, 404, { error: "not found" });
+          return;
+        }
+        if (method === "GET") {
+          const content = readDocumentContent(spec.filePath);
+          if (content === null) {
+            sendJson(res, 404, { error: "not found" });
+            return;
+          }
+          sendJson(res, 200, { file: spec.kind, filename: spec.filename, content });
+          return;
+        }
+
+        const body = await readJsonBody(req);
+        if (!body.ok) {
+          sendJson(res, body.status, { error: body.error });
+          return;
+        }
+        const value = body.value;
+        if (value === null || typeof value !== "object" || Array.isArray(value)) {
+          sendJson(res, 400, { error: "request body must be a JSON object" });
+          return;
+        }
+        const record = value as Record<string, unknown>;
+        if (typeof record.content !== "string") {
+          sendJson(res, 400, { error: "content is required and must be a string" });
+          return;
+        }
+        const submitted = record.content;
+        if (submitted.includes("\u0000")) {
+          sendJson(res, 400, { error: "content must not contain NUL bytes" });
+          return;
+        }
+        if (Buffer.from(submitted, "utf8").toString("utf8") !== submitted) {
+          sendJson(res, 400, { error: "content must be valid UTF-8 text" });
+          return;
+        }
+        if (Buffer.byteLength(submitted, "utf8") > MAX_DOCUMENT_BYTES) {
+          sendJson(res, 413, { error: "content exceeds 256 KiB limit" });
+          return;
+        }
+
+        let stored: string;
+        if (spec.isAgents) {
+          const rendered = renderEffectiveAgentsMd(submitted);
+          if (!rendered.ok) {
+            sendJson(res, 400, { error: rendered.error });
+            return;
+          }
+          stored = rendered.content;
+        } else {
+          if (submitted.trim() === "") {
+            sendJson(res, 400, { error: "content must not be empty or whitespace-only" });
+            return;
+          }
+          stored = submitted;
+        }
+        writeDocumentAtomic(spec.filePath, stored);
+        sendJson(res, 200, { file: spec.kind, filename: spec.filename, content: stored });
         return;
       }
 

@@ -30,70 +30,186 @@ case "${GIT_ACCESS}" in
 esac
 
 # 1. Ensure persistent and workspace directories exist.
-mkdir -p "${DATA_DIR}" "${DATA_DIR}/pi-agent" "${WORKSPACE}"
+mkdir -p "${DATA_DIR}" "${DATA_DIR}/pi-agent" "${DATA_DIR}/docs" "${WORKSPACE}"
 
-# 2. Stage role instructions into the member's own agent directory.
 AGENTS_PATH="${DATA_DIR}/pi-agent/AGENTS.md"
 
+validate_readable_regular() {
+  local label="$1"
+  local file="$2"
+  if [[ ! -e "${file}" ]]; then
+    fail "${label} does not exist: ${file}"
+  fi
+  if [[ ! -f "${file}" ]]; then
+    fail "${label} is not a regular file: ${file}"
+  fi
+  if [[ ! -r "${file}" ]] || ! head -c 0 "${file}" >/dev/null 2>&1; then
+    fail "${label} is not readable: ${file}"
+  fi
+}
+
+stage_document() {
+  local label="$1"
+  local seed_path="$2"
+  local seed_set="$3"
+  local target_path="$4"
+  local target_set="$5"
+  local canonical="$6"
+
+  if [[ "${seed_set}" == "1" ]]; then
+    validate_readable_regular "${label} seed file" "${seed_path}"
+  fi
+
+  if [[ ! -e "${canonical}" ]]; then
+    if [[ "${seed_set}" == "1" ]]; then
+      mkdir -p "$(dirname "${canonical}")"
+      cp "${seed_path}" "${canonical}"
+      chmod 0644 "${canonical}"
+      log "Seeded ${label} copy at ${canonical} from ${seed_path}"
+    elif [[ "${target_set}" == "1" && -f "${target_path}" && ! -L "${target_path}" ]]; then
+      # Legacy standalone run with a directly mounted file and no seed env.
+      validate_readable_regular "${label} file" "${target_path}"
+      mkdir -p "$(dirname "${canonical}")"
+      cp "${target_path}" "${canonical}"
+      chmod 0644 "${canonical}"
+      log "Seeded ${label} copy at ${canonical} from ${target_path}"
+    fi
+  else
+    if [[ ! -f "${canonical}" || ! -r "${canonical}" ]]; then
+      fail "${label} copy is not a readable regular file: ${canonical}"
+    fi
+    log "Preserved existing ${label} copy at ${canonical}"
+  fi
+
+  if [[ "${target_set}" == "1" ]]; then
+    if [[ "${seed_set}" != "1" && -f "${target_path}" && ! -L "${target_path}" ]]; then
+      # Keep legacy read-only file bind mounts working when no seed env is set.
+      validate_readable_regular "${label} file" "${target_path}"
+      return 0
+    fi
+    if [[ ! -e "${canonical}" ]]; then
+      fail "${label} is not available: no seed file and ${target_path} is missing"
+    fi
+    mkdir -p "$(dirname "${target_path}")"
+    ln -sfn "${canonical}" "${target_path}"
+    validate_readable_regular "${label} path" "${target_path}"
+  fi
+}
+
+PROJECT_SEED_SET=0
+if [[ -n "${PROJECT_SEED_FILE:-}" ]]; then
+  PROJECT_SEED_SET=1
+fi
+TASKS_GUIDE_SEED_SET=0
+if [[ -n "${TASKS_GUIDE_SEED_FILE:-}" ]]; then
+  TASKS_GUIDE_SEED_SET=1
+fi
+PROJECT_FILE_SET=0
 if [[ -n "${PROJECT_FILE:-}" ]]; then
-  if [[ ! -e "${PROJECT_FILE}" ]]; then
-    fail "PROJECT_FILE does not exist: ${PROJECT_FILE}"
-  fi
-  if [[ ! -f "${PROJECT_FILE}" ]]; then
-    fail "PROJECT_FILE is not a regular file: ${PROJECT_FILE}"
-  fi
-  if [[ ! -r "${PROJECT_FILE}" ]] || ! head -c 0 "${PROJECT_FILE}" >/dev/null 2>&1; then
-    fail "PROJECT_FILE is not readable: ${PROJECT_FILE}"
-  fi
+  PROJECT_FILE_SET=1
 fi
-
+TASKS_GUIDE_FILE_SET=0
 if [[ -n "${TASKS_GUIDE_FILE:-}" ]]; then
-  if [[ ! -e "${TASKS_GUIDE_FILE}" ]]; then
-    fail "TASKS_GUIDE_FILE does not exist: ${TASKS_GUIDE_FILE}"
-  fi
-  if [[ ! -f "${TASKS_GUIDE_FILE}" ]]; then
-    fail "TASKS_GUIDE_FILE is not a regular file: ${TASKS_GUIDE_FILE}"
-  fi
-  if [[ ! -r "${TASKS_GUIDE_FILE}" ]] || ! head -c 0 "${TASKS_GUIDE_FILE}" >/dev/null 2>&1; then
-    fail "TASKS_GUIDE_FILE is not readable: ${TASKS_GUIDE_FILE}"
-  fi
+  TASKS_GUIDE_FILE_SET=1
 fi
 
+stage_document "project description" \
+  "${PROJECT_SEED_FILE:-}" "${PROJECT_SEED_SET}" \
+  "${PROJECT_FILE:-}" "${PROJECT_FILE_SET}" \
+  "${DATA_DIR}/docs/project.md"
+
+stage_document "tasks guide" \
+  "${TASKS_GUIDE_SEED_FILE:-}" "${TASKS_GUIDE_SEED_SET}" \
+  "${TASKS_GUIDE_FILE:-}" "${TASKS_GUIDE_FILE_SET}" \
+  "${DATA_DIR}/docs/how_to_work_with_tasks.md"
+
+# Stage role instructions only on a fresh data volume; preserve API edits on restart.
 if [[ -n "${INSTRUCTION_FILE:-}" ]]; then
   if [[ ! -f "${INSTRUCTION_FILE}" ]]; then
     fail "INSTRUCTION_FILE does not exist: ${INSTRUCTION_FILE}"
   fi
-  cp "${INSTRUCTION_FILE}" "${AGENTS_PATH}"
-  chmod 0644 "${AGENTS_PATH}"
-  log "Staged instruction file into ${AGENTS_PATH}"
+  if [[ ! -e "${AGENTS_PATH}" ]]; then
+    cp "${INSTRUCTION_FILE}" "${AGENTS_PATH}"
+    chmod 0644 "${AGENTS_PATH}"
+    log "Staged instruction file into ${AGENTS_PATH}"
+  else
+    if [[ ! -f "${AGENTS_PATH}" || ! -r "${AGENTS_PATH}" ]]; then
+      fail "Staged AGENTS.md is not a readable regular file: ${AGENTS_PATH}"
+    fi
+    log "Preserved existing ${AGENTS_PATH}"
+  fi
 fi
 
-append_pointer_line() {
-  local pointer_line="$1"
-  if [[ -f "${AGENTS_PATH}" ]] && grep -Fqx -- "${pointer_line}" "${AGENTS_PATH}" 2>/dev/null; then
+normalize_agents_pointers() {
+  local tasks_line=""
+  local project_line=""
+  if [[ -n "${TASKS_GUIDE_FILE:-}" ]]; then
+    tasks_line="Please read how to work with tasks here: ${TASKS_GUIDE_FILE}"
+  fi
+  if [[ -n "${PROJECT_FILE:-}" ]]; then
+    project_line="Project details are available in ${PROJECT_FILE}"
+  fi
+  if [[ -z "${tasks_line}" && -z "${project_line}" ]]; then
     return 0
   fi
-  if [[ -f "${AGENTS_PATH}" && -s "${AGENTS_PATH}" ]]; then
-    if [[ "$(tail -c 1 "${AGENTS_PATH}" | wc -l | tr -d ' ')" == "0" ]]; then
-      printf '\n' >> "${AGENTS_PATH}"
-    fi
-    printf '\n%s\n' "${pointer_line}" >> "${AGENTS_PATH}"
+
+  local tmp trimmed
+  tmp="$(mktemp "${AGENTS_PATH}.tmp.XXXXXX")"
+  trimmed="${tmp}.trimmed"
+
+  if [[ -f "${AGENTS_PATH}" ]]; then
+    awk -v t="${tasks_line}" -v p="${project_line}" '
+      {
+        if (t != "" && $0 == t) next
+        if (p != "" && $0 == p) next
+        print
+      }
+    ' "${AGENTS_PATH}" > "${tmp}"
   else
-    printf '%s\n' "${pointer_line}" > "${AGENTS_PATH}"
+    : > "${tmp}"
   fi
+
+  awk '
+    { lines[NR] = $0 }
+    END {
+      last = NR
+      while (last > 0 && lines[last] == "") last--
+      for (i = 1; i <= last; i++) print lines[i]
+    }
+  ' "${tmp}" > "${trimmed}"
+
+  if [[ -s "${trimmed}" ]]; then
+    if [[ -n "${tasks_line}" && -n "${project_line}" ]]; then
+      printf '\n%s\n\n%s\n' "${tasks_line}" "${project_line}" >> "${trimmed}"
+    elif [[ -n "${tasks_line}" ]]; then
+      printf '\n%s\n' "${tasks_line}" >> "${trimmed}"
+    else
+      printf '\n%s\n' "${project_line}" >> "${trimmed}"
+    fi
+  else
+    if [[ -n "${tasks_line}" && -n "${project_line}" ]]; then
+      printf '%s\n\n%s\n' "${tasks_line}" "${project_line}" > "${trimmed}"
+    elif [[ -n "${tasks_line}" ]]; then
+      printf '%s\n' "${tasks_line}" > "${trimmed}"
+    else
+      printf '%s\n' "${project_line}" > "${trimmed}"
+    fi
+  fi
+
+  mv "${trimmed}" "${AGENTS_PATH}"
+  rm -f "${tmp}"
 }
 
-# Append pointer lines to the staged AGENTS.md (never embed the referenced file
-# contents). Role file is freshly staged each start, so lines are not duplicated.
-# Order: task guide pointer first, project description pointer last.
-if [[ -n "${TASKS_GUIDE_FILE:-}" ]]; then
-  append_pointer_line "Please read how to work with tasks here: ${TASKS_GUIDE_FILE}"
-  log "Appended task guide pointer to ${AGENTS_PATH} (${TASKS_GUIDE_FILE})"
-fi
-
-if [[ -n "${PROJECT_FILE:-}" ]]; then
-  append_pointer_line "Project details are available in ${PROJECT_FILE}"
-  log "Appended project description pointer to ${AGENTS_PATH} (${PROJECT_FILE})"
+# Always normalize the pointer block idempotently (task-guide line first,
+# project line last, blank line between them, no duplicates).
+if [[ "${PROJECT_FILE_SET}" == "1" || "${TASKS_GUIDE_FILE_SET}" == "1" ]]; then
+  normalize_agents_pointers
+  if [[ "${TASKS_GUIDE_FILE_SET}" == "1" ]]; then
+    log "Normalized task guide pointer in ${AGENTS_PATH} (${TASKS_GUIDE_FILE})"
+  fi
+  if [[ "${PROJECT_FILE_SET}" == "1" ]]; then
+    log "Normalized project description pointer in ${AGENTS_PATH} (${PROJECT_FILE})"
+  fi
 fi
 
 if [[ -f "${AGENTS_PATH}" ]]; then

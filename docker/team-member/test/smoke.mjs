@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import httpNode from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { format } from "node:util";
@@ -303,10 +312,12 @@ test("HTTP health and API_TOKEN-unset rejection", async () => {
         ["GET", "/api/v1/tasks"],
         ["POST", "/api/v1/tasks"],
         ["POST", "/api/v1/session/reset"],
+        ["GET", "/api/v1/files/agents-md"],
+        ["PUT", "/api/v1/files/project-md"],
       ]) {
         const response = await http(server.url, pathname, {
           method,
-          body: method === "POST" ? { message: "x" } : undefined,
+          body: method === "POST" ? { message: "x" } : method === "PUT" ? { content: "x" } : undefined,
         });
         assert.equal(response.status, 503);
         assert.deepEqual(response.json, { error: "API_TOKEN not configured" });
@@ -1241,6 +1252,492 @@ test("real PiRunner SDK loop with local mock provider: report_result, context is
     if (mockServer) {
       await new Promise((resolve) => mockServer.close(resolve));
     }
+    cleanupRoot(root);
+  }
+});
+
+function startSimpleMockProvider(requests) {
+  const server = httpNode.createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      const parsed = JSON.parse(body || "{}");
+      requests.push(parsed);
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      const send = (chunk) => res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+      const base = {
+        id: "chatcmpl-mock-reload",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "mock-model",
+      };
+      const messages = Array.isArray(parsed.messages) ? parsed.messages : [];
+      const contentText = (content) => {
+        if (typeof content === "string") return content;
+        if (Array.isArray(content)) {
+          return content
+            .map((part) => (typeof part?.text === "string" ? part.text : ""))
+            .join("");
+        }
+        return JSON.stringify(content ?? "");
+      };
+      const lastUser = [...messages].reverse().find((message) => message.role === "user");
+      const lastUserContent = contentText(lastUser?.content);
+      send({
+        ...base,
+        choices: [
+          {
+            index: 0,
+            delta: { role: "assistant", content: `Answer to: ${lastUserContent}` },
+            finish_reason: null,
+          },
+        ],
+      });
+      send({
+        ...base,
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      });
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+  });
+  return server;
+}
+
+test("member document API auth, methods, validation, limits, pointer handling, missing docs, and redaction", async () => {
+  const root = makeTempRoot();
+  const capture = captureLogger();
+  let server;
+  try {
+    const config = loadConfig(envFor(root, { API_TOKEN: "doc-secret-token" }));
+    const db = new TaskStore(config.dbPath);
+    const fake = new FakeRunner(db, capture.logger);
+    server = await startServer({
+      config,
+      db,
+      runner: fake,
+      host: "127.0.0.1",
+      port: 0,
+      logger: capture.logger,
+    });
+    const base = server.url;
+    const token = "doc-secret-token";
+
+    const noAuth = await http(base, "/api/v1/files/project-md");
+    assert.equal(noAuth.status, 401);
+    assert.deepEqual(noAuth.json, { error: "unauthorized" });
+    const wrongAuth = await http(base, "/api/v1/files/project-md", { token: "wrong" });
+    assert.equal(wrongAuth.status, 401);
+    const basicAuth = await http(base, "/api/v1/files/project-md", {
+      headers: { Authorization: "Basic abc" },
+    });
+    assert.equal(basicAuth.status, 401);
+
+    for (const kind of ["agents-md", "project-md", "tasks-guide"]) {
+      const missing = await http(base, `/api/v1/files/${kind}`, { token });
+      assert.equal(missing.status, 404);
+      assert.deepEqual(missing.json, { error: "not found" });
+    }
+    for (const method of ["POST", "DELETE", "PATCH"]) {
+      const wrongMethod = await http(base, "/api/v1/files/project-md", {
+        method,
+        token,
+        body: method === "POST" ? { content: "x" } : undefined,
+      });
+      assert.equal(wrongMethod.status, 405);
+    }
+    const unknownKind = await http(base, "/api/v1/files/unknown-kind", { token });
+    assert.equal(unknownKind.status, 404);
+    const unknownKindPut = await http(base, "/api/v1/files/unknown-kind", {
+      method: "PUT",
+      token,
+      body: { content: "x" },
+    });
+    assert.equal(unknownKindPut.status, 404);
+
+    const invalidJson = await http(base, "/api/v1/files/project-md", {
+      method: "PUT",
+      token,
+      rawBody: "{not json",
+    });
+    assert.equal(invalidJson.status, 400);
+    const invalidUtf8 = await http(base, "/api/v1/files/project-md", {
+      method: "PUT",
+      token,
+      rawBody: Buffer.concat([
+        Buffer.from('{"content":"'),
+        Buffer.from([0xff]),
+        Buffer.from('"}'),
+      ]),
+    });
+    assert.equal(invalidUtf8.status, 400);
+    for (const invalid of [
+      [],
+      {},
+      { content: 123 },
+      { content: null },
+      { content: "" },
+      { content: "   \n\t " },
+      { content: "NUL\u0000BYTE" },
+    ]) {
+      const response = await http(base, "/api/v1/files/project-md", {
+        method: "PUT",
+        token,
+        body: invalid,
+      });
+      assert.equal(response.status, 400, `expected 400 for ${JSON.stringify(invalid)}`);
+    }
+    const pointerOnly = await http(base, "/api/v1/files/agents-md", {
+      method: "PUT",
+      token,
+      body: {
+        content:
+          "Please read how to work with tasks here: /var/how_to_work_with_tasks.md\n\nProject details are available in /var/project.md\n",
+      },
+    });
+    assert.equal(pointerOnly.status, 400);
+    const tooLarge = await http(base, "/api/v1/files/project-md", {
+      method: "PUT",
+      token,
+      body: { content: "a".repeat(256 * 1024 + 1) },
+    });
+    assert.equal(tooLarge.status, 413);
+    const tooLargeAgents = await http(base, "/api/v1/files/agents-md", {
+      method: "PUT",
+      token,
+      body: { content: "a".repeat(256 * 1024 + 1) },
+    });
+    assert.equal(tooLargeAgents.status, 413);
+
+    const projectContent = "# Project\nSENSITIVE_DOC_CONTENT_SENTINEL\n";
+    const putProject = await http(base, "/api/v1/files/project-md", {
+      method: "PUT",
+      token,
+      body: { content: projectContent },
+    });
+    assert.equal(putProject.status, 200);
+    assert.deepEqual(putProject.json, {
+      file: "project-md",
+      filename: "PROJECT.md",
+      content: projectContent,
+    });
+    const getProject = await http(base, "/api/v1/files/project-md", { token });
+    assert.equal(getProject.status, 200);
+    assert.equal(getProject.json.content, projectContent);
+    const projectPath = path.join(config.dataDir, "docs", "project.md");
+    assert.equal(readFileSync(projectPath, "utf8"), projectContent);
+    assert.equal(statSync(projectPath).mode & 0o777, 0o644);
+    assert.deepEqual(readdirSync(path.join(config.dataDir, "docs")), ["project.md"]);
+
+    const tasksContent = "# Tasks guide\nCustom tasks guide.\n";
+    const putTasks = await http(base, "/api/v1/files/tasks-guide", {
+      method: "PUT",
+      token,
+      body: { content: tasksContent },
+    });
+    assert.equal(putTasks.status, 200);
+    assert.equal(putTasks.json.filename, "how_to_work_with_tasks.md");
+    assert.equal(putTasks.json.content, tasksContent);
+    const getTasks = await http(base, "/api/v1/files/tasks-guide", { token });
+    assert.equal(getTasks.status, 200);
+    assert.equal(getTasks.json.content, tasksContent);
+
+    const pointerBlock =
+      "Please read how to work with tasks here: /var/how_to_work_with_tasks.md\n\nProject details are available in /var/project.md\n";
+    const role = "# Role Instructions\nDo the work.";
+    const expectedAgents = `${role}\n\n${pointerBlock}`;
+    const putAgents = await http(base, "/api/v1/files/agents-md", {
+      method: "PUT",
+      token,
+      body: { content: role },
+    });
+    assert.equal(putAgents.status, 200);
+    assert.deepEqual(putAgents.json, {
+      file: "agents-md",
+      filename: "AGENTS.md",
+      content: expectedAgents,
+    });
+    assert.ok(putAgents.json.content.endsWith("\n"));
+    assert.equal(
+      putAgents.json.content.split("Please read how to work with tasks here: /var/how_to_work_with_tasks.md").length - 1,
+      1,
+    );
+    assert.equal(
+      putAgents.json.content.split("Project details are available in /var/project.md").length - 1,
+      1,
+    );
+    assert.ok(
+      putAgents.json.content.indexOf("Please read how to work with tasks here:") <
+        putAgents.json.content.indexOf("Project details are available in /var/project.md"),
+    );
+
+    // Submitting the full effective file is idempotent.
+    const idempotent = await http(base, "/api/v1/files/agents-md", {
+      method: "PUT",
+      token,
+      body: { content: expectedAgents },
+    });
+    assert.equal(idempotent.status, 200);
+    assert.equal(idempotent.json.content, expectedAgents);
+
+    // Existing/duplicate pointer lines are stripped and re-appended once in canonical order.
+    const messy = await http(base, "/api/v1/files/agents-md", {
+      method: "PUT",
+      token,
+      body: {
+        content: [
+          "# Role",
+          "Please read how to work with tasks here: /var/how_to_work_with_tasks.md",
+          "Middle line",
+          "Project details are available in /var/project.md",
+          "Please read how to work with tasks here: /var/how_to_work_with_tasks.md",
+          "",
+        ].join("\n"),
+      },
+    });
+    assert.equal(messy.status, 200);
+    assert.equal(messy.json.content, `# Role\nMiddle line\n\n${pointerBlock}`);
+    const getAgents = await http(base, "/api/v1/files/agents-md", { token });
+    assert.equal(getAgents.status, 200);
+    assert.equal(getAgents.json.content, messy.json.content);
+    assert.equal(
+      readFileSync(path.join(config.agentDir, "AGENTS.md"), "utf8"),
+      messy.json.content,
+    );
+
+    assert.ok(!putProject.text.includes(token));
+    assert.ok(!putAgents.text.includes(token));
+    assert.ok(!getAgents.text.includes(token));
+    assert.ok(capture.lines.every((line) => !line.includes(token)));
+    assert.ok(capture.lines.every((line) => !line.includes("SENSITIVE_DOC_CONTENT_SENTINEL")));
+    assert.ok(capture.lines.every((line) => !line.includes("Custom tasks guide")));
+  } finally {
+    if (server) await server.close();
+    cleanupRoot(root);
+  }
+});
+
+test("member document API is per-container and never touches host factory files", async () => {
+  const root = makeTempRoot();
+  let serverA;
+  let serverB;
+  try {
+    const hostProject = path.join(root, "host", "PROJECT.md");
+    const hostTasks = path.join(root, "host", "how_to_work_with_tasks.md");
+    const hostRole = path.join(root, "host", "role.md");
+    mkdirSync(path.dirname(hostProject), { recursive: true });
+    writeFileSync(hostProject, "HOST_PROJECT_SENTINEL\n");
+    writeFileSync(hostTasks, "HOST_TASKS_SENTINEL\n");
+    writeFileSync(hostRole, "HOST_ROLE_SENTINEL\n");
+
+    const configA = loadConfig({
+      DATA_DIR: path.join(root, "a", "data"),
+      WORKSPACE: path.join(root, "a", "workspace"),
+      API_TOKEN: "isolation-token",
+    });
+    const configB = loadConfig({
+      DATA_DIR: path.join(root, "b", "data"),
+      WORKSPACE: path.join(root, "b", "workspace"),
+      API_TOKEN: "isolation-token",
+    });
+    const dbA = new TaskStore(configA.dbPath);
+    const dbB = new TaskStore(configB.dbPath);
+    serverA = await startServer({
+      config: configA,
+      db: dbA,
+      runner: new FakeRunner(dbA, silentLogger),
+      host: "127.0.0.1",
+      port: 0,
+      logger: silentLogger,
+    });
+    serverB = await startServer({
+      config: configB,
+      db: dbB,
+      runner: new FakeRunner(dbB, silentLogger),
+      host: "127.0.0.1",
+      port: 0,
+      logger: silentLogger,
+    });
+    const token = "isolation-token";
+
+    const putAProject = await http(serverA.url, "/api/v1/files/project-md", {
+      method: "PUT",
+      token,
+      body: { content: "A_PROJECT_SENTINEL\n" },
+    });
+    assert.equal(putAProject.status, 200);
+    await http(serverA.url, "/api/v1/files/tasks-guide", {
+      method: "PUT",
+      token,
+      body: { content: "A_TASKS_SENTINEL\n" },
+    });
+    await http(serverA.url, "/api/v1/files/agents-md", {
+      method: "PUT",
+      token,
+      body: { content: "A_ROLE_SENTINEL" },
+    });
+
+    for (const kind of ["project-md", "tasks-guide", "agents-md"]) {
+      const responseB = await http(serverB.url, `/api/v1/files/${kind}`, { token });
+      assert.equal(responseB.status, 404, `member B ${kind} should remain unset`);
+    }
+    await http(serverB.url, "/api/v1/files/project-md", {
+      method: "PUT",
+      token,
+      body: { content: "B_PROJECT_SENTINEL\n" },
+    });
+    const getAProject = await http(serverA.url, "/api/v1/files/project-md", { token });
+    assert.equal(getAProject.json.content, "A_PROJECT_SENTINEL\n");
+    const getBProject = await http(serverB.url, "/api/v1/files/project-md", { token });
+    assert.equal(getBProject.json.content, "B_PROJECT_SENTINEL\n");
+
+    assert.equal(readFileSync(hostProject, "utf8"), "HOST_PROJECT_SENTINEL\n");
+    assert.equal(readFileSync(hostTasks, "utf8"), "HOST_TASKS_SENTINEL\n");
+    assert.equal(readFileSync(hostRole, "utf8"), "HOST_ROLE_SENTINEL\n");
+    assert.equal(
+      readFileSync(path.join(configA.dataDir, "docs", "project.md"), "utf8"),
+      "A_PROJECT_SENTINEL\n",
+    );
+    assert.equal(
+      readFileSync(path.join(configB.dataDir, "docs", "project.md"), "utf8"),
+      "B_PROJECT_SENTINEL\n",
+    );
+  } finally {
+    if (serverA) await serverA.close();
+    if (serverB) await serverB.close();
+    cleanupRoot(root);
+  }
+});
+
+test("real PiRunner reloads updated AGENTS.md on the next task without session reset or restart", async () => {
+  const root = makeTempRoot();
+  let server;
+  let mockServer;
+  try {
+    const requests = [];
+    mockServer = startSimpleMockProvider(requests);
+    await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
+    const mockPort = mockServer.address().port;
+
+    const config = loadConfig(
+      envFor(root, {
+        API_TOKEN: "reload-api-token",
+        PROVIDER: "mock",
+        MODEL: "mock-model",
+        PROVIDER_API_KEY: "reload-provider-key",
+      }),
+    );
+    mkdirSync(config.agentDir, { recursive: true });
+    mkdirSync(config.workspace, { recursive: true });
+    writeFileSync(
+      path.join(config.agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          mock: {
+            baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+            api: "openai-completions",
+            apiKey: "mock-key",
+            models: [
+              {
+                id: "mock-model",
+                name: "Mock Model",
+                reasoning: false,
+                input: ["text"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 128000,
+                maxTokens: 8192,
+              },
+            ],
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      path.join(config.agentDir, "AGENTS.md"),
+      "# Initial Role\nOLD_INSTRUCTION_SENTINEL\n\nPlease read how to work with tasks here: /var/how_to_work_with_tasks.md\n\nProject details are available in /var/project.md\n",
+    );
+    writeFileSync(path.join(config.workspace, "AGENTS.md"), "MANAGER_ONLY_RELOAD_SENTINEL\n");
+
+    server = await startServer({
+      config,
+      host: "127.0.0.1",
+      port: 0,
+      logger: silentLogger,
+    });
+    const token = "reload-api-token";
+
+    const initialStatus = await http(server.url, "/api/v1/status", { token });
+    const initialSessionId = initialStatus.json.session_id;
+    assert.ok(initialSessionId);
+
+    const first = await http(server.url, "/api/v1/tasks", {
+      method: "POST",
+      token,
+      body: { message: "First reload task" },
+    });
+    assert.equal(first.status, 201);
+    const firstDone = await http(server.url, `/api/v1/tasks/${first.json.id}/wait?timeout=10`, {
+      token,
+    });
+    assert.equal(firstDone.json.status, "done");
+    assert.equal(firstDone.json.final_text, "Answer to: First reload task");
+    assert.ok(requests.length >= 1);
+    const firstSystem = JSON.stringify(
+      requests[0].messages.find((message) => message.role === "system")?.content ?? "",
+    );
+    assert.ok(firstSystem.includes("OLD_INSTRUCTION_SENTINEL"));
+    assert.ok(!firstSystem.includes("MANAGER_ONLY_RELOAD_SENTINEL"));
+
+    const put = await http(server.url, "/api/v1/files/agents-md", {
+      method: "PUT",
+      token,
+      body: { content: "# Updated Role\nNEW_INSTRUCTION_SENTINEL\n" },
+    });
+    assert.equal(put.status, 200);
+    assert.ok(put.json.content.includes("NEW_INSTRUCTION_SENTINEL"));
+    assert.ok(put.json.content.includes("Project details are available in /var/project.md"));
+
+    // No /session/reset and no container restart: next task must use new instructions.
+    const second = await http(server.url, "/api/v1/tasks", {
+      method: "POST",
+      token,
+      body: { message: "Second reload task" },
+    });
+    assert.equal(second.status, 201);
+    const secondDone = await http(server.url, `/api/v1/tasks/${second.json.id}/wait?timeout=10`, {
+      token,
+    });
+    assert.equal(secondDone.json.status, "done");
+    assert.equal(secondDone.json.final_text, "Answer to: Second reload task");
+
+    const secondRequest = requests[requests.length - 1];
+    const secondSystem = JSON.stringify(
+      secondRequest.messages.find((message) => message.role === "system")?.content ?? "",
+    );
+    assert.ok(secondSystem.includes("NEW_INSTRUCTION_SENTINEL"));
+    assert.ok(!secondSystem.includes("OLD_INSTRUCTION_SENTINEL"));
+    assert.ok(
+      secondSystem.includes(
+        "Please read how to work with tasks here: /var/how_to_work_with_tasks.md",
+      ),
+    );
+    assert.ok(secondSystem.includes("Project details are available in /var/project.md"));
+    const secondHistory = JSON.stringify(secondRequest.messages);
+    assert.ok(secondHistory.includes("First reload task"));
+    assert.ok(secondHistory.includes("Answer to: First reload task"));
+
+    const afterStatus = await http(server.url, "/api/v1/status", { token });
+    assert.equal(afterStatus.json.session_id, initialSessionId);
+  } finally {
+    if (server) await server.close();
+    if (mockServer) await new Promise((resolve) => mockServer.close(resolve));
     cleanupRoot(root);
   }
 });

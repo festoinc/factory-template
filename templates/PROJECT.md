@@ -6,11 +6,14 @@ from the user/project information, and remove all template comments, instruction
 and placeholder markers before running `./install.sh`. After installation, factory
 files (including this file) move into `.factory/`.
 
-`PROJECT.md` is the single source of truth for project-wide description and rules.
-Every team member reads it at `/var/project.md` (read-only), and the manager reads
-it at `.factory/PROJECT.md` after installation (project root before installation).
-Both are told by the final line of their `AGENTS.md` that project details are
-available there.
+`PROJECT.md` is the canonical host source of truth for project-wide description
+and rules. The manager reads it at `.factory/PROJECT.md` after installation (project
+root before installation). Each team member container gets its own persistent copy
+at `/var/project.md` (stored at `/data/docs/project.md`), seeded from the host
+`.factory/PROJECT.md` on first install/start. Members read `/var/project.md` and may
+have their per-container copy updated through the member document API; those edits
+never change the host `.factory/PROJECT.md` or other members' copies. Both manager
+and member instructions end with a pointer to the project details path.
 
 Rules:
 - `PROJECT.md` is mandatory for an installed factory and must be non-empty.

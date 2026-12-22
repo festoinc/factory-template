@@ -154,6 +154,33 @@ function validateHealthBody(body) {
   }
 }
 
+function validateDocumentBody(forbiddenValues = []) {
+  return (body) => {
+    let parsed;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return `expected JSON document response, got ${shortBody(body)}`;
+    }
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      typeof parsed.file !== 'string' ||
+      typeof parsed.filename !== 'string' ||
+      typeof parsed.content !== 'string'
+    ) {
+      return 'document response is missing file, filename, or content';
+    }
+    for (const value of forbiddenValues) {
+      if (typeof value === 'string' && value.length > 0 && body.includes(value)) {
+        return 'document response contains a forbidden secret value';
+      }
+    }
+    return null;
+  };
+}
+
 function makeUiRootValidator(forbiddenValues = []) {
   return (body) => {
     if (!body || body.trim().length === 0) return 'expected non-empty UI HTML body';
@@ -276,6 +303,28 @@ export async function checkGatewayHealth({
       expectedStatus: 200,
       label: `GET /v1/${route}/status with Authorization Bearer token (expected 200)`,
       timeoutMs: Math.min(timeoutMs, 10000),
+      details: { route, container: member.name },
+    });
+
+    const documentUrl = `${baseUrl}/v1/${route}/files/agents-md`;
+    await waitForExpectedResponse({
+      url: documentUrl,
+      options: { method: 'GET' },
+      expectedStatus: 401,
+      label: `GET /v1/${route}/files/agents-md without Authorization (expected 401)`,
+      timeoutMs: Math.min(timeoutMs, 10000),
+      details: { route, container: member.name },
+    });
+    await waitForExpectedResponse({
+      url: documentUrl,
+      options: {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      },
+      expectedStatus: 200,
+      label: `GET /v1/${route}/files/agents-md with Authorization Bearer token (expected 200)`,
+      timeoutMs: Math.min(timeoutMs, 10000),
+      validateBody: validateDocumentBody([token]),
       details: { route, container: member.name },
     });
   }

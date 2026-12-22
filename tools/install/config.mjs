@@ -368,6 +368,8 @@ export function loadAndValidateInputs(repoRoot) {
       INSTRUCTION_FILE: '/var/ok.md',
       PROJECT_FILE: '/var/project.md',
       TASKS_GUIDE_FILE: '/var/how_to_work_with_tasks.md',
+      PROJECT_SEED_FILE: '/seed/PROJECT.md',
+      TASKS_GUIDE_SEED_FILE: '/seed/how_to_work_with_tasks.md',
       GIT_ACCESS: gitAccess ? '1' : '0',
     };
     if (gitRepo !== undefined) envMap.GIT_REPO = gitRepo;
@@ -391,14 +393,14 @@ export function loadAndValidateInputs(repoRoot) {
       {
         type: 'bind',
         source: project.projectPath,
-        target: '/var/project.md',
+        target: '/seed/PROJECT.md',
         mode: 'ro',
         contentSha256: project.digest,
       },
       {
         type: 'bind',
         source: tasksGuide.guidePath,
-        target: '/var/how_to_work_with_tasks.md',
+        target: '/seed/how_to_work_with_tasks.md',
         mode: 'ro',
         contentSha256: tasksGuide.digest,
       },

@@ -125,8 +125,12 @@ export interface StatusSnapshot {
   members: MemberStatus[];
 }
 
-export interface AgentResponse {
+export interface MemberDocumentResponse {
   route: string;
   filename: string;
   content: string;
 }
+
+export type AgentResponse = MemberDocumentResponse;
+export type ProjectResponse = MemberDocumentResponse;
+export type TasksGuideResponse = MemberDocumentResponse;

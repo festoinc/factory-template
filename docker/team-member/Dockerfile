@@ -30,7 +30,7 @@ RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh \
     && ln -sf /app/node_modules/.bin/pi /usr/local/bin/pi \
     && ln -sf /app/node_modules/.bin/playwright /usr/local/bin/playwright
 
-RUN mkdir -p /workspace /data /opt/no-git
+RUN mkdir -p /workspace /data /seed /opt/no-git
 
 ENV PORT=8080 \
     WORKSPACE=/workspace \
