@@ -1,6 +1,6 @@
 # Phase 10 — Per-Member Document Editing API
 
-Status: planned
+Status: done (implemented and committed in `4ce23d9`)
 Scope: per-member-container editable documents via REST API (`AGENTS.md`,
 `PROJECT.md`, `how_to_work_with_tasks.md`), persistent per-container copies, automatic
 instruction reload for subsequent tasks, and live document refresh in the UI.
