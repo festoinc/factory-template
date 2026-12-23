@@ -54,6 +54,7 @@ docker run -d --name member \
 | `GIT_SSH_KEY` | — | Base64-encoded PEM or raw PEM private key (used only when `GIT_ACCESS=1`). Installed to `/data/ssh/id_key` mode `0600`. |
 | `GIT_SSH_KEY_FILE` | — | Path to a private key file inside the container (alternative to `GIT_SSH_KEY`, used only when `GIT_ACCESS=1`). Copied to `/data/ssh/id_key` mode `0600`. |
 | `GIT_REPO` | — | Clone URL cloned into `/workspace` only if `GIT_ACCESS=1` and `/workspace` is empty. Ignored with a warning when `GIT_ACCESS=0`. |
+| `LESSON_REVIEW_HASH` | — | Installer-provided digest of the UI review credential. Reviews are disabled without it. |
 | `API_TOKEN` | — | Bearer token for `/api/v1/*`. If unset/empty, every `/api/v1/*` request returns `503` (no open mode). |
 | `INSTRUCTION_FILE` | — | Path inside container to the role instruction file. Copied to `/data/pi-agent/AGENTS.md` only when that persistent file is missing (existing API edits are preserved on restart); missing file fails startup fast. |
 | `PROJECT_FILE` | — | Agent-facing project description path (installed members use `/var/project.md`). When set, the entrypoint makes it a symlink to `/data/docs/project.md` and validates it is readable; pointer line `Project details are available in <PROJECT_FILE>` is normalized into `AGENTS.md`. |
@@ -89,14 +90,16 @@ Notes:
 - Context isolation: `DefaultResourceLoader` is built with `noContextFiles: true` (and extensions/skills/prompt templates/themes disabled), and `agentsFilesOverride` injects only the staged `$DATA_DIR/pi-agent/AGENTS.md`. A manager/project `AGENTS.md` in `/workspace` is never loaded.
 - Instruction reload: because each task builds a fresh resource loader/session from the current `/data/pi-agent/AGENTS.md`, document API edits (for example `PUT .../agents-md`) apply automatically to the next task; no session reset or container restart is required. A running task may finish with its starting instructions.
 - Base system prompt (`src/prompts.ts`) explains the member role, workspace, non-interactive constraint, and `report_result`.
-- Active tools: Pi defaults `read`, `bash`, `edit`, `write` plus custom `report_result({ outcome, summary, artifacts? })`. Calling `report_result` stores JSON on the current task row. If never called, `result` stays `null` and `final_text` still stores the last assistant text.
+- Active tools: Pi defaults `read`, `bash`, `edit`, `write` plus custom `report_result({ outcome, summary, artifacts?, lesson_candidates? })`. Calling `report_result` stores JSON on the current task row. If never called, `result` stays `null` and `final_text` still stores the last assistant text.
 - One task runs at a time.
 
 ## SQLite
 
-Database path: `$DATA_DIR/state.db`, WAL mode, `busy_timeout = 5000`, migrations via `PRAGMA user_version` (schema version 1).
+Database path: `$DATA_DIR/state.db`, WAL mode, `busy_timeout = 5000`, migrations via `PRAGMA user_version` (schema version 2).
 
-Tables:
+The `lesson_candidates` table tracks each task’s proposals, severity changes, review
+decisions and publication timestamps. See [the migration](src/db.ts) for its schema.
+The task and metadata tables are shown below.
 
 ```sql
 CREATE TABLE tasks (
@@ -160,12 +163,17 @@ Auth: `Authorization: Bearer <API_TOKEN>` on every `/api/v1/*` request.
 | `POST` | `/api/v1/tasks/:id/cancel` | Requests cancellation and returns the task record (`404` if unknown). A queued task becomes `cancelled`; a running task aborts the active Pi run and becomes `cancelled`; terminal tasks are returned unchanged. |
 | `GET` | `/api/v1/status` | Member status (no secrets): `model_ready`, `provider`, `model`, `git_access`, `playwright_enabled`, `playwright_ready`, `busy`, `current_task_id`, `queue_counts` (`queued/running/done/failed/cancelled/interrupted`), top-level `queued`/`running` counts, `session_id` (latest/current Pi session id), `workspace`, `uptime` (seconds). |
 | `POST` | `/api/v1/session/reset` | Creates and stores a fresh Pi session id (old session files kept under `/data`); returns `200 {"session_id":"..."}`. Returns `409` while a task is running. Tasks always run in fresh sessions regardless. |
+| `GET` | `/api/v1/lessons` | Lists this member’s pending, approved and rejected candidates, newest first. |
+| `POST` | `/api/v1/lessons/:id/review` | Requires `X-Lesson-Review-Key` from the UI backend as well as bearer auth. Accepts `status` (approved or rejected) and `severity` (normal, important or critical). |
 | `GET` | `/api/v1/files/agents-md` | Returns effective `AGENTS.md` (`{file,filename,content}`) or `404 {"error":"not found"}`. |
 | `PUT` | `/api/v1/files/agents-md` | Body `{"content":"..."}`. Strips existing canonical pointer lines and appends the exact pointer block once (blank line separation, trailing newline); idempotent; rejects pointer-only/empty content with `400`; returns effective content. |
 | `GET` | `/api/v1/files/project-md` | Returns per-container `/data/docs/project.md` or `404`. |
 | `PUT` | `/api/v1/files/project-md` | Writes non-empty UTF-8 content verbatim atomically to `/data/docs/project.md` and returns it. |
 | `GET` | `/api/v1/files/tasks-guide` | Returns per-container `/data/docs/how_to_work_with_tasks.md` or `404`. |
 | `PUT` | `/api/v1/files/tasks-guide` | Writes non-empty UTF-8 content verbatim atomically to `/data/docs/how_to_work_with_tasks.md` and returns it. |
+
+See [Lesson review](../../TECH_DETAILS.md#lesson-review) for publication paths and retry behavior.
+The server rebuilds the critical lessons block from approved database records on role updates.
 
 Document API notes: all `/api/v1/files/:kind` routes use the same bearer auth/503 behavior; only `GET`/`PUT` are allowed (`405` otherwise); unknown kind returns `404`; `PUT` body must be a JSON object with string `content`, valid UTF-8 without NUL bytes, non-empty/non-whitespace-only (for `agents-md` checked after stripping canonical pointer lines), and at most 256 KiB (`413`); writes use temp file + rename mode `0644`; errors are JSON `{"error":"..."}`; content and tokens are never logged. Document API paths map through nginx from `/v1/<route>/files/...` to `/api/v1/files/...`.
 

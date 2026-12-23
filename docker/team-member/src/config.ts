@@ -11,6 +11,7 @@ export interface AppConfig {
   gitSshKey: string | null;
   gitSshKeyFile: string | null;
   gitRepo: string | null;
+  lessonReviewHash: string | null;
   apiToken: string | null;
   instructionFile: string | null;
   port: number;
@@ -86,6 +87,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     gitSshKeyFile: envValue(env, "GIT_SSH_KEY_FILE")?.trim() || null,
     gitRepo: envValue(env, "GIT_REPO")?.trim() || null,
     apiToken,
+    lessonReviewHash: envValue(env, "LESSON_REVIEW_HASH"),
     instructionFile: envValue(env, "INSTRUCTION_FILE")?.trim() || null,
     port: parsePort(env),
     workspace,

@@ -450,7 +450,7 @@ function MemberCard({
             kind="agents"
             title="agent markdown"
             filename="AGENTS.md"
-            description="Effective AGENTS.md for this member container (role instructions plus the task-guide and project pointers). Loaded live from this container's /data volume."
+            description="Effective AGENTS.md for this member container (role instructions, approved critical lessons and required pointers). Loaded live from this container's /data volume."
             refreshToken={refreshToken}
           />
           <DocumentViewer

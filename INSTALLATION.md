@@ -377,9 +377,12 @@ Notes:
   that container through the UI backend; pressing **Refresh** reloads open document
   viewers (per-member document API edits need no redeploy).
 - `factory-ui` has no host port, mounts only `.factory/ui-data:/ui-data:ro`, receives
-  `MEMBER_API_TOKEN` as backend-only env, and uses `GATEWAY_URL=http://factory-nginx`.
+  `MEMBER_API_TOKEN` and `LESSON_REVIEW_KEY` as backend-only env, and uses `GATEWAY_URL=http://factory-nginx`.
   Never put secrets in UI inputs; responses and built assets must not contain tokens
   or keys.
+- The installer generates `.factory/members/.lesson-review-key` outside the member
+  mounts. Preserve it across restarts. No new `.env` entry is needed. Anyone with
+  the dashboard login can approve or reject lesson candidates.
 - On success it exits `0` and prints the summary (gateway URL/routes/map path).
 - On failure: if the failure happens after relocation, inputs now live under
   `.factory/` (`.factory/.env`, `.factory/global_config.yaml`, `.factory/PROJECT.md`,
@@ -408,6 +411,9 @@ reachability at `GET /` and `GET /api/ui/config`. Still verify the actual payloa
   page (`/ui/members` — health/busy/current task/queue/flags and each member's own
   live `AGENTS.md`, `PROJECT.md`, and `how_to_work_with_tasks.md`; press Refresh to
   reload open viewers). Without login the UI returns 401.
+- Open `/ui/lessons` to check that the review queue loads. A fresh factory starts
+  with no candidates. Review decisions change persistent member state, so leave
+  real candidates to the user.
 - Health (no auth): `GET /v1/<route>/health` → `200 {"ok":true}`
 - Status (auth required): `GET /v1/<route>/status` with header
   `Authorization: Bearer <MEMBER_API_TOKEN>` (read from `.factory/.env`; do not
@@ -552,7 +558,7 @@ UI snapshot updates (and mention this to the user). Ask the user to review/final
   preserves workspace/data.
 
 - Present the final handoff to the user (without printing secrets):
-  - installation succeeded; gateway base URL `http://127.0.0.1:9000` and read-only UI
+  - installation succeeded; gateway base URL `http://127.0.0.1:9000` and dashboard
     at `http://127.0.0.1:9000/ui/` (`/` redirects there; browser Basic auth uses
     `UI_USER`/`UI_PASS` from `.factory/.env`, never print the password);
   - generated `.factory/members-map.yaml` path and configured route names;

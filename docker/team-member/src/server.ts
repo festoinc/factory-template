@@ -2,7 +2,8 @@ import { existsSync, mkdirSync } from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { timingSafeEqual } from "node:crypto";
+import { LessonStore, isSeverity } from "./lessons.js";
+import { createHash, timingSafeEqual } from "node:crypto";
 import {
   createLogger,
   errorMessage,
@@ -186,6 +187,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
   mkdirSync(config.agentDir, { recursive: true });
 
   const db = options.db ?? new TaskStore(config.dbPath);
+  const lessons = new LessonStore(db.db, config);
   const ownsDb = !options.db;
   const ownsRunner = !options.runner;
   const startedAt = Date.now();
@@ -194,6 +196,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
   let runner: Runner;
   let worker: Worker;
   try {
+    lessons.retryUnpublished((id) => logger.warn(`Could not publish approved lesson ${id}`));
     const recovered = db.recoverInterruptedTasks("interrupted by server restart");
     if (recovered > 0) {
       logger.warn(`Marked ${recovered} task(s) as interrupted after restart`);
@@ -260,6 +263,41 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
       }
       if (provided === null || !safeTokenEqual(provided, config.apiToken)) {
         sendJson(res, 401, { error: "unauthorized" });
+        return;
+      }
+
+      if (pathname === "/api/v1/lessons" && method === "GET") {
+        sendJson(res, 200, lessons.list());
+        return;
+      }
+
+      const review = /^\/api\/v1\/lessons\/(lsn_[a-f0-9]{24})\/review$/.exec(pathname);
+      if (review && method === "POST") {
+        const key = req.headers["x-lesson-review-key"];
+        if (!config.lessonReviewHash || typeof key !== "string" ||
+            !safeTokenEqual(createHash("sha256").update(key).digest("hex"), config.lessonReviewHash)) {
+          sendJson(res, 403, { error: "UI review credentials required" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!body.ok) {
+          sendJson(res, body.status, { error: body.error });
+          return;
+        }
+        const data = body.value as Record<string, unknown> | null;
+        if (!data || !isSeverity(data.severity) || (data.status !== "approved" && data.status !== "rejected")) {
+          sendJson(res, 400, { error: "invalid lesson decision or severity" });
+          return;
+        }
+        try {
+          const result = lessons.review(review[1], data.status, data.severity);
+          if (result === "missing") sendJson(res, 404, { error: "unknown lesson" });
+          else if (result === "conflict") sendJson(res, 409, { error: "lesson already reviewed" });
+          else sendJson(res, 200, result);
+        } catch {
+          logger.warn(`Unable to save or publish review for ${review[1]}`);
+          sendJson(res, 500, { error: "review or publication failed" });
+        }
         return;
       }
 
@@ -437,9 +475,13 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
 
         let stored: string;
         if (spec.isAgents) {
-          const rendered = renderEffectiveAgentsMd(submitted);
+          const rendered = renderEffectiveAgentsMd(submitted, lessons.criticalRules());
           if (!rendered.ok) {
             sendJson(res, 400, { error: rendered.error });
+            return;
+          }
+          if (Buffer.byteLength(rendered.content) > MAX_DOCUMENT_BYTES) {
+            sendJson(res, 413, { error: "effective instructions exceed 256 KiB limit" });
             return;
           }
           stored = rendered.content;

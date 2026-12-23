@@ -13,6 +13,7 @@ Every team member gets its own isolated environment, its own persistent memory, 
 - **One shared source of truth** — `PROJECT.md` gives the whole team the same project rules and context, while `flow.yaml` defines how an idea moves to production.
 - **A manager that coordinates, not micromanages** — your Pi manager session delegates work, verifies results, tracks tasks, and escalates decisions back to you.
 - **Humans in the loop** — mark steps as human-owned or add approval gates, so the manager never assigns your decisions to an AI employee.
+- **Lessons learned** — members can propose reusable lessons. Review them at `/ui/lessons`, choose a severity and approve or reject each one. Approved critical rules apply to the member’s next task. Other approved lessons go into its private Markdown library.
 - **Visibility at a glance** — a clean local dashboard shows your workflow and the live health and current tasks of every team member.
 - **Ready in minutes** — one install script wires up your members, routing, workspace isolation, and dashboard.
 - **A clean project folder** — after install, your project root holds only the manager's `AGENTS.md` (plus a hidden `.factory/` home for all factory files and state), with no factory git repository attached.

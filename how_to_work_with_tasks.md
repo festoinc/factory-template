@@ -52,6 +52,32 @@ Rules:
 - You cannot ask interactive questions; make reasonable assumptions and record them
   in `summary`.
 
+### Proposing a lesson
+
+If you found a reusable fix or a rule that could prevent future mistakes, include
+`lesson_candidates` in your final `report_result` call. Omit it for routine work.
+For example, a QA member might report the following result.
+
+```json
+{
+  "outcome": "pass",
+  "summary": "Started Redis and verified the integration tests.",
+  "lesson_candidates": [
+    {
+      "title": "Integration test prerequisites",
+      "lesson": "Start the local Redis service before running the integration suite.",
+      "severity": "important"
+    }
+  ]
+}
+```
+
+- Use `normal` for a useful tip, `important` for a repeatable fix and `critical` for a rule that should apply to every task for your role.
+- Propose up to five candidates per task. Keep the title and lesson to one line of plain text each, up to 120 and 600 characters respectively. Exclude credentials, private data and raw logs.
+- The final report on a completed turn can propose lessons for either outcome. Cancelled, interrupted and failed runs do not enqueue candidates.
+- The dashboard user decides what to accept. Do not write lessons directly or treat unreviewed candidates as instructions.
+- Consult approved files under `/data/lessons/important/` and `/data/lessons/normal/` when relevant. Approved critical rules appear in your member instructions on the next task.
+
 ### Task status lifecycle
 
 Status is managed by the container wrapper, not by the agent:
@@ -73,7 +99,7 @@ All task state lives in SQLite at `/data/state.db`, table `tasks`:
 |---|---|
 | `id`, `message`, `created_at` | Task identity, input text, creation time. |
 | `status` | One of the statuses above. |
-| `result` | JSON stored by `report_result` (`outcome`, `summary`, optional `artifacts`). |
+| `result` | JSON stored by `report_result` (`outcome`, `summary`, optional `artifacts` and `lesson_candidates`). |
 | `final_text` | Last assistant message text from the Pi run (fallback if `report_result` was not called). |
 | `error` | Failure/interruption error text. |
 | `started_at`, `finished_at` | Timing fields set by the worker. |
@@ -116,6 +142,10 @@ Task record returned by the API:
   the declared `outputs` and `acceptance` criteria** before treating the stage as
   accepted. For a `failed`/`interrupted` task, inspect `error`, fix/retry or escalate.
 
+The member stores candidates separately in `lesson_candidates` in the same SQLite database.
+Managers can read them through `GET /v1/<route>/lessons`. Leave decisions to the human
+reviewer at `/ui/lessons`. Task acceptance and lesson approval are separate decisions.
+
 ### Editing per-member documents
 
 Each member container also exposes its own persistent copies of three documents
@@ -130,7 +160,8 @@ through the gateway (same `Authorization: Bearer $MEMBER_API_TOKEN` auth):
 `PUT` sends JSON `{"content": "..."}` and returns the stored content. Updates are
 per container: they never modify `.factory/PROJECT.md`,
 `.factory/how_to_work_with_tasks.md`, role files, or other members. For `agents-md`
-send role instructions only; the member strips existing canonical pointer lines and
+send role instructions only. The member regenerates the managed critical lessons
+block from approved records, strips existing canonical pointer lines and
 appends the exact block (`Please read how to work with tasks here:
 /var/how_to_work_with_tasks.md`, blank line, `Project details are available in
 /var/project.md`) once, idempotently. Content must be non-empty UTF-8 Markdown

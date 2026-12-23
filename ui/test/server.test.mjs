@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -47,6 +48,7 @@ async function request(baseUrl, pathname, options = {}) {
   }
   const response = await fetch(`${baseUrl}${pathname}`, {
     method: options.method || 'GET',
+    body: options.body,
     headers,
   });
   const text = await response.text();
@@ -271,6 +273,8 @@ async function createFixtureServer(options = {}) {
     uiPass: TEST_UI_PASS,
     gatewayUrl: upstream.url,
     memberApiToken: secretToken,
+    reviewKey: options.reviewKey,
+    fetchImpl: options.fetchImpl,
     requestTimeoutMs: options.requestTimeoutMs ?? 500,
     host: '127.0.0.1',
     port: 0,
@@ -466,7 +470,7 @@ test('live document endpoints map upstream errors and timeouts without leaking s
   assert.ok(!allLogs.includes('upstream internal failure'));
 });
 
-test('server is read-only and serves built static assets with SPA fallback', async () => {
+test('configuration and documents are read-only and server serves built static assets with SPA fallback', async () => {
   const fixture = await createFixtureServer();
 
   const root = await request(fixture.baseUrl, '/');
@@ -508,4 +512,45 @@ test('server is read-only and serves built static assets with SPA fallback', asy
 test('snapshot loader rejects missing snapshot config clearly', () => {
   const dir = makeTempDir('factory-ui-empty-');
   assert.throws(() => loadSnapshot(dir), /config\.json/);
+});
+
+test('only authenticated dashboard reviews can publish with a route-specific credential', async () => {
+  const calls = [];
+  const reviewKey = 'test-ui-review-key';
+  const item = {
+    id: 'lsn_' + 'a'.repeat(24), task_id: 'tsk_test', title: 'Review', lesson: 'Check the fixtures.',
+    status: 'pending', proposed_severity: 'normal', severity: 'normal', created_at: new Date().toISOString(),
+  };
+  const fixture = await createFixtureServer({
+    reviewKey,
+    fetchImpl: async (url, options) => {
+      calls.push({ url, ...options });
+      if (options.method === 'GET') return Response.json([item]);
+      if (calls.length > 2) return Response.json({ error: reviewKey }, { status: 409 });
+      return Response.json({ ...item, ...JSON.parse(options.body) });
+    },
+  });
+  const path = '/api/ui/members/alpha/lessons';
+  const endpoint = path + '/' + item.id + '/review';
+  const headers = { 'Content-Type': 'application/json', 'X-Lesson-Review': '1' };
+  const options = { method: 'POST', headers, body: JSON.stringify({ status: 'approved', severity: 'critical' }) };
+  const call = (overrides = {}) => request(fixture.baseUrl, endpoint, { ...options, ...overrides });
+  assert.equal((await call({ auth: false })).status, 401);
+  assert.equal((await call({ headers: {} })).status, 403);
+  assert.equal((await call({ headers: { ...headers, 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+  assert.equal((await call({ body: '{"status":"approved","severity":"other"}' })).status, 400);
+  assert.equal((await request(fixture.baseUrl, endpoint.replace('alpha', 'unknown'), options)).status, 404);
+  assert.equal(calls.length, 0);
+  assert.deepEqual((await request(fixture.baseUrl, path)).json, [item]);
+  assert.equal(calls[0].headers['X-Lesson-Review-Key'], undefined);
+  const review = await call();
+  assert.equal(review.status, 200);
+  assert.equal(review.json.severity, 'critical');
+  assert.equal(calls[1].url, fixture.upstream.url + '/v1/alpha/lessons/' + item.id + '/review');
+  assert.equal(calls[1].headers.Authorization, 'Bearer ' + fixture.secretToken);
+  assert.equal(calls[1].headers['X-Lesson-Review-Key'], createHmac('sha256', reviewKey).update('alpha').digest('hex'));
+  const conflict = await call();
+  assert.equal(conflict.status, 409);
+  assert.ok(!conflict.text.includes(reviewKey));
+  assert.ok(!review.text.includes(fixture.secretToken));
 });

@@ -17,12 +17,15 @@ export class ApiError extends Error {
   }
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
+async function fetchJson<T>(url: string, decision?: object): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
+      method: decision ? 'POST' : 'GET',
+      headers: decision
+        ? { 'Content-Type': 'application/json', 'X-Lesson-Review': '1' }
+        : { Accept: 'application/json' },
+      body: decision ? JSON.stringify(decision) : undefined,
       cache: 'no-store',
     });
   } catch (error) {
@@ -77,4 +80,27 @@ export function fetchMemberProject(route: string): Promise<ProjectResponse> {
 
 export function fetchMemberTasksGuide(route: string): Promise<TasksGuideResponse> {
   return fetchMemberDocument(route, 'tasks-guide');
+}
+
+export type Severity = 'normal' | 'important' | 'critical';
+export type Decision = 'approved' | 'rejected';
+export interface Lesson {
+  id: string;
+  task_id: string;
+  title: string;
+  lesson: string;
+  severity: Severity;
+  proposed_severity: Severity;
+  status: 'pending' | Decision;
+  created_at: string;
+  reviewed_at: string | null;
+  published_at: string | null;
+}
+
+export function fetchLessons(route: string) {
+  return fetchJson<Lesson[]>(`/api/ui/members/${encodeURIComponent(route)}/lessons`);
+}
+
+export function reviewLesson(route: string, id: string, status: Decision, severity: Severity) {
+  return fetchJson<Lesson>(`/api/ui/members/${encodeURIComponent(route)}/lessons/${id}/review`, { status, severity });
 }

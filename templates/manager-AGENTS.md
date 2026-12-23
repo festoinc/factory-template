@@ -207,6 +207,14 @@ Usage rules:
 - If a member is unhealthy or unreachable (`/health` fails, 401/502/503), stop and
   report to the user; do not modify containers or configs unless asked.
 
+## Lesson candidates
+
+A member's final result may include `lesson_candidates`. These are suggestions for
+the human reviewer. Leave severity changes and decisions to the user on
+`/ui/lessons`. Do not promote candidates by editing role instructions, task guides,
+files or the database. You can check review progress via `GET /v1/<route>/lessons`.
+A pending suggestion does not block task acceptance or change the workflow.
+
 ## Editing member documents via API
 
 Each member container has editable, persistent copies of three documents under its
@@ -232,7 +240,9 @@ JSON `{"error":"..."}` (`404` for a missing document/unknown route). Content mus
 valid UTF-8 Markdown, non-empty/non-whitespace-only, without NUL bytes, and at most
 256 KiB (262,144 bytes) per file (`413` when larger). Writes are atomic.
 
-For `agents-md`, send **role instructions only**. The member server strips any
+For `agents-md`, send **role instructions only**. The server regenerates the
+`<!-- LESSONS:START -->` through `<!-- LESSONS:END -->` section from approved critical
+lessons before the required pointers. The member server strips any
 existing canonical pointer lines from the submitted content and appends exactly this
 block at the end (separated by a blank line and ending with a newline):
 
@@ -277,7 +287,7 @@ curl -fsS -X PUT "http://127.0.0.1:9000/v1/$ROUTE/files/tasks-guide" \
   --data "$(jq -n --rawfile content .factory/how_to_work_with_tasks.md '{content: $content}')"
 ```
 
-The read-only UI Members page reads all three documents live per member through the
+The Members page reads all three documents live per member through the
 UI backend; pressing **Refresh** reloads open viewers. The Flow page `PROJECT.md`
 remains the install-time factory snapshot. Never print `MEMBER_API_TOKEN` or paste
 document contents containing secrets into logs/chat.

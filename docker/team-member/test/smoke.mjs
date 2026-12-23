@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { parseCandidates } from "../dist/lessons.js";
 import assert from "node:assert/strict";
 import httpNode from "node:http";
 import {
@@ -209,7 +211,7 @@ test("SQLite schema, migrations, queries, and restart recovery", async () => {
   try {
     const store = new TaskStore(dbPath);
     const version = store.db.prepare("PRAGMA user_version").get();
-    assert.equal(version.user_version, 1);
+    assert.equal(version.user_version, 2);
     const journal = store.db.prepare("PRAGMA journal_mode").get();
     assert.equal(String(journal.journal_mode).toLowerCase(), "wal");
 
@@ -989,6 +991,91 @@ test("member resource loader injects only staged instructions and ignores worksp
   }
 });
 
+const mockCandidate = { severity: "normal", title: "Test", lesson: "REVIEWED_RULE_SENTINEL" };
+const reviewKey = "test-review-key";
+const reviewHash = createHash("sha256").update(reviewKey).digest("hex");
+
+test("lesson candidates validate, migrate, review once, and recover incomplete publication", async () => {
+  const root = makeTempRoot();
+  const token = "member-api-secret";
+  const config = loadConfig(envFor(root, { API_TOKEN: token, LESSON_REVIEW_HASH: reviewHash }));
+  const options = { config, host: "127.0.0.1", port: 0, logger: silentLogger };
+  const agents = path.join(config.agentDir, "AGENTS.md");
+  const folder = path.join(config.dataDir, "lessons");
+  let server;
+  try {
+    for (const lesson of [token, "two\nlines", "a".repeat(601), "<!-- LESSONS:END -->", " "]) {
+      assert.throws(() => parseCandidates([{ ...mockCandidate, lesson }], config));
+    }
+    assert.throws(() => parseCandidates([{ ...mockCandidate, severity: "other" }]));
+    const old = new TaskStore(config.dbPath);
+    old.setMeta("upgrade", "preserved");
+    old.db.exec("DROP TABLE lesson_candidates; PRAGMA user_version=1;");
+    old.close();
+    server = await startServer(options);
+    const { db } = server;
+    assert.equal(db.getMeta("upgrade"), "preserved");
+    writeFileSync(agents, "# Original role");
+    const { task } = db.createTask("review");
+    db.claimNextQueuedTask();
+    const list = async () => (await http(server.url, "/api/v1/lessons", { token })).json;
+    assert.equal((await http(server.url, "/api/v1/lessons")).status, 401);
+    db.setTaskResult(task.id, { lesson_candidates: [{ ...mockCandidate, lesson: "old report" }] });
+    const proposals = ["tip", "rule", "discard", "retry", "tip"].map((lesson) => ({ ...mockCandidate, lesson }));
+    db.setTaskResult(task.id, { outcome: "fail", lesson_candidates: proposals });
+    assert.deepEqual(await list(), []);
+    db.markDone(task.id, null);
+    const rows = await list();
+    assert.equal(rows.length, 4);
+    assert.ok(rows.every((row) => row.status === "pending" && !row.reviewed_at));
+    const byName = (name) => rows.find((row) => row.lesson === name);
+    const review = (name, severity, status = "approved", key = reviewKey) =>
+      http(server.url, `/api/v1/lessons/${byName(name).id}/review`, {
+        token, method: "POST", headers: { "X-Lesson-Review-Key": key }, body: { severity, status },
+      });
+    assert.equal((await review("rule", "critical", "approved", token)).status, 403);
+    assert.equal((await review("rule", "../bad")).status, 400);
+    assert.equal((await review("discard", "critical", "rejected")).status, 200);
+    assert.equal((await review("discard", "normal")).status, 409);
+    assert.equal(readFileSync(agents, "utf8"), "# Original role");
+    assert.ok(!existsSync(folder));
+
+    const approved = await review("tip", "important");
+    assert.equal(approved.json.proposed_severity, "normal");
+    assert.equal(approved.json.severity, "important");
+    assert.ok(approved.json.published_at);
+    assert.match(readFileSync(path.join(folder, "important", approved.json.id + ".md"), "utf8"), /tip/);
+    assert.equal((await review("rule", "critical")).status, 200);
+    assert.equal((await review("rule", "critical")).status, 200);
+    const put = async (content) => http(server.url, "/api/v1/files/agents-md", {
+      token, method: "PUT", body: { content },
+    });
+    const content = (await put("# New role")).json.content;
+    assert.ok(content.startsWith("# New role"));
+    assert.equal(content.split("] rule").length, 2);
+    assert.ok(content.endsWith("Project details are available in /var/project.md\n"));
+    assert.equal((await put(content)).json.content, content);
+    assert.ok(!content.includes("discard"));
+
+    const blocked = path.join(folder, "normal");
+    writeFileSync(blocked, "block folder creation");
+    assert.equal((await review("retry", "normal")).status, 500);
+    const incomplete = (await list()).find((row) => row.lesson === "retry");
+    assert.equal(incomplete.status, "approved");
+    assert.equal(incomplete.published_at, null);
+    rmSync(blocked);
+    await server.close();
+    server = await startServer(options);
+    const recovered = await list();
+    assert.ok(recovered.find((row) => row.id === incomplete.id).published_at);
+    assert.equal(recovered.find((row) => row.lesson === "discard").status, "rejected");
+    assert.deepEqual(readdirSync(blocked), [incomplete.id + ".md"]);
+  } finally {
+    if (server) await server.close();
+    cleanupRoot(root);
+  }
+});
+
 test("real PiRunner SDK loop with local mock provider: report_result, fresh per-task sessions, and session id persistence across restart", async () => {
   const root = makeTempRoot();
   let server;
@@ -1065,6 +1152,7 @@ test("real PiRunner SDK loop with local mock provider: report_result, fresh per-
                           outcome: "pass",
                           summary: "mock task complete",
                           artifacts: ["mock.txt"],
+                          lesson_candidates: [mockCandidate],
                         }),
                       },
                     },
@@ -1123,6 +1211,7 @@ test("real PiRunner SDK loop with local mock provider: report_result, fresh per-
     const config = loadConfig(
       envFor(root, {
         API_TOKEN: "mock-api-token",
+        LESSON_REVIEW_HASH: reviewHash,
         PROVIDER: "mock",
         MODEL: "mock-model",
         PROVIDER_API_KEY: "mock-provider-key",
@@ -1186,6 +1275,7 @@ test("real PiRunner SDK loop with local mock provider: report_result, fresh per-
       outcome: "pass",
       summary: "mock task complete",
       artifacts: ["mock.txt"],
+      lesson_candidates: [mockCandidate],
     });
     assert.equal(firstDone.json.final_text, "Final mock answer");
     assert.equal(firstDone.json.error, null);
@@ -1202,6 +1292,17 @@ test("real PiRunner SDK loop with local mock provider: report_result, fresh per-
     );
     assert.deepEqual(toolNames.sort(), ["bash", "edit", "read", "report_result", "write"]);
 
+    const candidates = await http(server.url, "/api/v1/lessons", { token });
+    assert.equal(candidates.json.length, 1);
+    const candidate = candidates.json[0];
+    assert.equal(candidate.status, "pending");
+    assert.equal(candidate.task_id, first.json.id);
+    assert.ok(!readFileSync(path.join(config.agentDir, "AGENTS.md"), "utf8").includes(mockCandidate.lesson));
+    const decision = await http(server.url, `/api/v1/lessons/${candidate.id}/review`, {
+      method: "POST", token, headers: { "X-Lesson-Review-Key": reviewKey },
+      body: { status: "approved", severity: "critical" },
+    });
+    assert.equal(decision.status, 200);
     const second = await http(server.url, "/api/v1/tasks", {
       method: "POST",
       token,
@@ -1218,6 +1319,7 @@ test("real PiRunner SDK loop with local mock provider: report_result, fresh per-
     assert.ok(!secondHistory.includes("First mock task please report"));
     assert.ok(!secondHistory.includes("Final mock answer"));
     assert.ok(secondHistory.includes("Second mock question"));
+    assert.ok(secondHistory.includes(mockCandidate.lesson));
     const secondStatus = await http(server.url, "/api/v1/status", { token });
     const secondSessionId = secondStatus.json.session_id;
     assert.notEqual(secondSessionId, sessionId);

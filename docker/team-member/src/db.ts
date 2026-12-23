@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { enqueueCandidates } from "./lessons.js";
 import { DatabaseSync } from "node:sqlite";
 
 export const TASK_STATUSES = [
@@ -92,7 +93,7 @@ export class TaskStore {
   private migrate(): void {
     const row = this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
     const current = Number(row?.user_version ?? 0);
-    if (current >= 1) return;
+    if (current >= 2) return;
 
     this.db.exec("BEGIN IMMEDIATE;");
     try {
@@ -115,7 +116,20 @@ export class TaskStore {
           key   TEXT PRIMARY KEY,
           value TEXT
         );
-        PRAGMA user_version = 1;
+        CREATE TABLE IF NOT EXISTS lesson_candidates (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES tasks(id),
+          title TEXT NOT NULL,
+          lesson TEXT NOT NULL,
+          proposed_severity TEXT NOT NULL CHECK(proposed_severity IN ('normal','important','critical')),
+          severity TEXT NOT NULL CHECK(severity IN ('normal','important','critical')),
+          status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+          created_at TEXT NOT NULL,
+          reviewed_at TEXT,
+          published_at TEXT,
+          UNIQUE(task_id, lesson)
+        );
+        PRAGMA user_version = 2;
       `);
       this.db.exec("COMMIT;");
     } catch (error) {
@@ -237,14 +251,24 @@ export class TaskStore {
   }
 
   markDone(id: string, finalText: string | null): TaskRecord | null {
-    this.db
-      .prepare(
-        `UPDATE tasks
-         SET status = 'done', final_text = ?, error = NULL, finished_at = ?
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const now = nowIso();
+      const changed = this.db.prepare(
+        `UPDATE tasks SET status = 'done', final_text = ?, error = NULL, finished_at = ?
          WHERE id = ? AND status = 'running'`,
-      )
-      .run(finalText, nowIso(), id);
-    return this.getTask(id);
+      ).run(finalText, now, id);
+      const task = this.getTask(id);
+      const result = task?.result as { lesson_candidates?: unknown } | null;
+      if (changed.changes && result?.lesson_candidates !== undefined) {
+        enqueueCandidates(this.db, id, result.lesson_candidates, now);
+      }
+      this.db.exec("COMMIT");
+      return task;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   markFailed(id: string, error: string, finalText: string | null = null): TaskRecord | null {

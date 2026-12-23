@@ -23,7 +23,7 @@ Manager Pi session (cwd = project root)
   └─ HTTP + Bearer token → http://127.0.0.1:9000/v1/<route>/...
                                       │
                             factory-nginx (loopback 9000)
-                             ├─ /ui/          → factory-ui (read-only dashboard, Basic auth)
+                             ├─ /ui/          → factory-ui (dashboard, Basic auth)
                              ├─ /api/ui/      → factory-ui (Basic auth)
                              ├─ /             → 302 /ui/
                              └─ /v1/<route>/ → factory-<route>:8080 member API
@@ -41,7 +41,7 @@ port (`127.0.0.1:9000`); members and UI are reachable only through the gateway.
 
 ```text
 docker/team-member/   Team-member image: Pi + SQLite + REST API
-ui/                   Read-only dashboard: React/Vite frontend + Node backend
+ui/                   Dashboard: React/Vite frontend + Node backend
 tools/install/        Installer implementation (Node 24, YAML parsing, snapshots)
 templates/            PROJECT.md, flow.yaml, manager AGENTS.md templates
 how_to_work_with_tasks.md  Shared task/result contract (report_result, statuses, API)
@@ -93,6 +93,7 @@ from the project root.
     `docs/how_to_work_with_tasks.md`, SSH keys, Playwright cache)
 - Member API (`Authorization: Bearer $MEMBER_API_TOKEN`):
   - `GET /health` (unauthenticated liveness)
+  - `GET /api/v1/lessons` and `POST /api/v1/lessons/:id/review` (review also requires a UI credential)
   - `GET /api/v1/status`
   - `POST /api/v1/tasks`, `GET /api/v1/tasks`, `GET /api/v1/tasks/:id`,
     `GET /api/v1/tasks/:id/wait`, `POST /api/v1/tasks/:id/cancel`
@@ -208,9 +209,9 @@ Reconciliation is idempotent:
 ### Dashboard (`factory-ui`, source in `ui/`)
 
 - React + Vite + Tailwind CSS + shadcn-style UI components; Node 24 ESM backend
-  serving the built SPA and read-only JSON API.
+  serving the built SPA and JSON API.
 - Container `factory-ui` (`factory-ui:local`) on `factory-net`, no host port, mount
-  `.factory/ui-data:/ui-data:ro`, env `MEMBER_API_TOKEN`, `UI_USER`, `UI_PASS`
+  `.factory/ui-data:/ui-data:ro`, env `MEMBER_API_TOKEN`, `UI_USER`, `UI_PASS`, `LESSON_REVIEW_KEY`
   (backend-only), `GATEWAY_URL=http://factory-nginx`, `UI_DATA_DIR=/ui-data`.
 - UI is served at `http://127.0.0.1:9000/ui/` (Vite base `/ui/`, React Router
   basename `/ui`); `/` redirects to `/ui/`. HTTP Basic auth (`UI_USER`/`UI_PASS`) is
@@ -221,6 +222,10 @@ Reconciliation is idempotent:
   - **Flow** (`/`): vertical outline of `flow.yaml` stages with owners
     (`human`/`member`), all stage settings, conditional transitions, sanitized member
     settings, provider, and rendered `PROJECT.md`. No agent markdown here.
+  - **Lessons** (`/lessons`) lists candidates by member and status. Select severity
+    and approve or reject each candidate. The page refreshes every 60 seconds and
+    on demand. The history preserves the proposed and final severity, task ID,
+    review time and publication state.
   - **Members** (`/members`): all members with health (`healthy`/`degraded`/
     `unreachable`), busy/idle, current task status/message/start, queue counts,
     flags, last updated; each card has read-only live viewers for that member's
@@ -251,17 +256,51 @@ Reconciliation is idempotent:
 - Installer verifies UI health by checking unauthenticated `/ui/` and
   `/api/ui/config` return 401 and Basic-auth requests return 200; `/health` remains
   unauthenticated for Docker healthchecks.
-- UI login uses HTTP Basic auth only; there are no mutation endpoints and the UI is
-  view-only. No
+- UI login uses HTTP Basic auth. Only lesson reviews can change state through the UI. No
   `.env`, provider key, `MEMBER_API_TOKEN`, `UI_PASS`, or git keys are mounted into
   the snapshot or returned to the browser.
+
+### Lesson review
+
+When a turn reaches `done`, the member saves candidates from its final report in
+`lesson_candidates` in `/data/state.db` (schema version 2). The task transition and
+inserts share a transaction. Identical lesson text within a task counts once.
+Each candidate starts pending. Rejection retains the record without writing a file.
+
+| Approved severity | Destination |
+|---|---|
+| Normal | `/data/lessons/normal/<id>.md` |
+| Important | `/data/lessons/important/<id>.md` |
+| Critical | Managed section of `/data/pi-agent/AGENTS.md` before the two pointers |
+
+Only critical rules load on every new task. Members can consult other files when
+relevant. Host paths start at `.factory/members/<route>/data/`. These records and
+files follow the existing member data lifecycle, including deletion by `delete.sh`.
+
+The browser uses `GET /api/ui/members/:route/lessons` and
+`POST /api/ui/members/:route/lessons/:id/review`. POST requires a same-origin JSON
+request with `X-Lesson-Review: 1` and a body such as
+`{"status":"approved","severity":"important"}`. The backend accepts only configured
+members. The installer stores a private random key in `members/.lesson-review-key`
+outside the member mounts. The UI backend derives a per-member credential from
+this key and supplies it to the member with the ordinary bearer token. Each
+member receives only the credential digest in `LESSON_REVIEW_HASH`. A standalone
+member without a digest rejects reviews. This check covers the review API.
+Member tools still have filesystem access to their own writable data and the
+existing document API remains available for role edits.
+
+Decisions are final. A conflicting review gets HTTP 409. Retrying an identical
+decision is safe. The member records approval before publishing with an atomic
+file replacement. If publication fails, the Approved tab shows a retry action.
+The server also retries unpublished approvals on startup. Replacing role
+instructions through the document API preserves the generated critical section.
 
 ### Manager and templates
 
 - Manager is a Pi session started from the **project root** (where `AGENTS.md` lives);
   Pi auto-loads `AGENTS.md`.
 - `.factory/how_to_work_with_tasks.md`: shared guide explaining
-  `report_result({outcome, summary, artifacts?})`, status lifecycle, SQLite fields,
+  `report_result({outcome, summary, artifacts?, lesson_candidates?})`, status lifecycle, SQLite fields,
   and API result fields; referenced from both member and manager `AGENTS.md`.
 - `templates/manager-AGENTS.md`: manager instructions (delegation API, member
   document editing API with curl examples/pointer behavior/per-container semantics,

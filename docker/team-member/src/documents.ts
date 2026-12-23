@@ -58,19 +58,34 @@ export function readDocumentContent(filePath: string): string | null {
   }
 }
 
+const START = "<!-- LESSONS:START -->";
+const END = "<!-- LESSONS:END -->";
+
 export function renderEffectiveAgentsMd(
   content: string,
+  criticalRules: string[] = [],
+  allowEmptyRole = false,
 ): { ok: true; content: string } | { ok: false; error: string } {
   const pointerLines = new Set([TASKS_GUIDE_POINTER_LINE, PROJECT_POINTER_LINE]);
+  // A GET followed by PUT must preserve the server-owned block exactly once.
+  const start = content.indexOf(START);
+  const end = content.indexOf(END);
+  if (start >= 0 || end >= 0) {
+    if (start < 0 || end < start || start !== content.lastIndexOf(START) || end !== content.lastIndexOf(END)) {
+      return { ok: false, error: "invalid managed lessons block" };
+    }
+    content = content.slice(0, start) + content.slice(end + END.length);
+  }
   const role = content
     .split(/\r?\n/)
     .filter((line) => !pointerLines.has(line))
     .join("\n")
     .replace(/\n+$/, "");
-  if (role.trim() === "") {
+  if (!allowEmptyRole && role.trim() === "") {
     return { ok: false, error: "content must not be empty or contain only pointer lines" };
   }
-  return { ok: true, content: `${role}\n\n${AGENTS_POINTER_BLOCK}` };
+  const block = criticalRules.length ? [START, "## Critical lessons learned", "", ...criticalRules, END].join("\n") : "";
+  return { ok: true, content: [role, block, AGENTS_POINTER_BLOCK].filter(Boolean).join("\n\n") };
 }
 
 export function writeDocumentAtomic(filePath: string, content: string): void {

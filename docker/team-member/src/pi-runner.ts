@@ -7,6 +7,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { errorMessage, redactSecrets, type AppConfig, type Logger } from "./config.js";
+import { parseCandidates, SEVERITIES, type Candidate } from "./lessons.js";
 import type { TaskStore } from "./db.js";
 import { buildMemberSystemPrompt } from "./prompts.js";
 
@@ -58,7 +59,10 @@ export function createMemberResourceLoader(
     noSkills: true,
     noPromptTemplates: true,
     noThemes: true,
-    systemPrompt: buildMemberSystemPrompt({ workspace: config.workspace }),
+    systemPrompt: buildMemberSystemPrompt({
+      workspace: config.workspace,
+      lessonsDir: path.join(config.dataDir, "lessons"),
+    }),
     agentsFilesOverride: () => ({
       agentsFiles: instructions === null ? [] : [{ path: instructionsPath, content: instructions }],
     }),
@@ -200,7 +204,7 @@ export class PiRunner implements Runner {
       promptSnippet:
         "report_result: record the task outcome, summary, and optional artifact paths when the task is complete",
       promptGuidelines: [
-        "Call report_result when the assigned task is complete, with { outcome, summary, artifacts? }.",
+        "Call report_result when the assigned task is complete, with { outcome, summary, artifacts?, lesson_candidates? }.",
       ],
       parameters: {
         type: "object",
@@ -212,6 +216,21 @@ export class PiRunner implements Runner {
           summary: {
             type: "string",
             description: "Concise summary of what was done and any important findings.",
+          },
+          lesson_candidates: {
+            type: "array",
+            description: "Optional reusable lessons for human review. Omit for routine tasks.",
+            maxItems: 5,
+            items: {
+              type: "object",
+              properties: {
+                title: { type: "string", minLength: 1, maxLength: 120 },
+                lesson: { type: "string", minLength: 1, maxLength: 600, description: "One plain-text line stating when and what to do next time." },
+                severity: { type: "string", enum: SEVERITIES },
+              },
+              required: ["title", "lesson", "severity"],
+              additionalProperties: false,
+            },
           },
           artifacts: {
             type: "array",
@@ -230,12 +249,15 @@ export class PiRunner implements Runner {
         if (typeof input.outcome !== "string" || typeof input.summary !== "string") {
           throw new Error("report_result requires string outcome and summary");
         }
-        const result: { outcome: string; summary: string; artifacts?: unknown } = {
+        const result: { outcome: string; summary: string; artifacts?: unknown; lesson_candidates?: Candidate[] } = {
           outcome: input.outcome,
           summary: input.summary,
         };
         if (input.artifacts !== undefined) {
           result.artifacts = input.artifacts;
+        }
+        if (input.lesson_candidates !== undefined) {
+          result.lesson_candidates = parseCandidates(input.lesson_candidates, this.config);
         }
         run.onResult(result);
         return {

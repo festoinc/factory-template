@@ -1,3 +1,4 @@
+import { proxyLessons } from './lessons.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -205,6 +206,7 @@ export function createRequestHandler({
   uiPass,
   gatewayUrl = 'http://factory-nginx',
   memberApiToken = '',
+  reviewKey = '',
   token = '',
   requestTimeoutMs = 5000,
   fetchImpl = fetch,
@@ -241,6 +243,19 @@ export function createRequestHandler({
           sendText(res, 401, 'Unauthorized', 'text/plain; charset=utf-8', headOnly);
         }
         return;
+      }
+
+      const lessons = /^\/api\/ui\/members\/([a-z0-9-]+)\/lessons(?:\/(lsn_[a-f0-9]{24})\/review)?$/.exec(pathname);
+      if (lessons) {
+        const [, route, id] = lessons;
+        if (!snapshot.hasMember(route)) return sendJson(res, 404, { error: 'Unknown member.' }, headOnly);
+        if (id ? method !== 'POST' : method !== 'GET' && !headOnly) {
+          return sendJson(res, 405, { error: 'Method not allowed.' }, headOnly);
+        }
+        const [status, payload] = await proxyLessons(req, {
+          route, id, gatewayUrl, token: resolvedMemberApiToken, reviewKey, fetchImpl, timeoutMs: documentTimeoutMs,
+        });
+        return sendJson(res, status, payload, headOnly);
       }
 
       if (method !== 'GET' && !headOnly) {
@@ -375,6 +390,7 @@ export function createUiServer({
   uiPass,
   gatewayUrl = 'http://factory-nginx',
   memberApiToken = '',
+  reviewKey = '',
   token = '',
   requestTimeoutMs = 5000,
   fetchImpl = fetch,
@@ -390,6 +406,7 @@ export function createUiServer({
     uiPass,
     gatewayUrl,
     memberApiToken,
+    reviewKey,
     token,
     requestTimeoutMs,
     fetchImpl,

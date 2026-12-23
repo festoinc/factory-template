@@ -61,6 +61,7 @@ async function main() {
     uiPass,
     gatewayUrl,
     memberApiToken: token,
+    reviewKey: process.env.LESSON_REVIEW_KEY,
     requestTimeoutMs,
   });
 

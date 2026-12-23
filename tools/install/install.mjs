@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { writeFileAtomic } from './atomic.mjs';
 import {
+  configureReview,
   computeMemberSpecHash,
   computeNginxSpecHash,
   computeUiSpecHash,
@@ -231,7 +232,7 @@ function reconcileNginx(docker, configPath, configContent) {
   log(`Nginx: created ${NGINX_CONTAINER}`);
 }
 
-function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDir, memberApiToken, uiUser, uiPass }) {
+function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDir, memberApiToken, reviewKey, uiUser, uiPass }) {
   const args = [
     '--name',
     UI_CONTAINER,
@@ -254,6 +255,8 @@ function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDi
     '-e',
     'MEMBER_API_TOKEN',
     '-e',
+    'LESSON_REVIEW_KEY',
+    '-e',
     'UI_USER',
     '-e',
     'UI_PASS',
@@ -265,13 +268,13 @@ function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDi
     `PORT=${UI_PORT}`,
     UI_IMAGE,
   ];
-  docker.runDetached(args, { MEMBER_API_TOKEN: memberApiToken, UI_USER: uiUser, UI_PASS: uiPass });
+  docker.runDetached(args, { MEMBER_API_TOKEN: memberApiToken, LESSON_REVIEW_KEY: reviewKey, UI_USER: uiUser, UI_PASS: uiPass });
   log(`UI: created ${UI_CONTAINER}`);
 }
 
 function reconcileUi(
   docker,
-  { imageId, snapshotHash, snapshotDir, memberApiToken, uiUser, uiPass },
+  { imageId, snapshotHash, snapshotDir, memberApiToken, reviewKey, uiUser, uiPass },
 ) {
   const specHash = computeUiSpecHash({
     imageId,
@@ -285,6 +288,7 @@ function reconcileUi(
     mountMode: 'ro',
     port: UI_PORT,
     token: memberApiToken,
+    reviewKey,
     uiUser,
     uiPass,
   });
@@ -321,6 +325,7 @@ function reconcileUi(
         snapshotHash,
         snapshotDir,
         memberApiToken,
+        reviewKey,
         uiUser,
         uiPass,
       });
@@ -332,6 +337,7 @@ function reconcileUi(
       snapshotHash,
       snapshotDir,
       memberApiToken,
+      reviewKey,
       uiUser,
       uiPass,
     });
@@ -424,7 +430,7 @@ function printSuccess(inputs, imageId, membersMapPath) {
   log(`Image: ${MEMBER_IMAGE} (${imageId})`);
   log(`Members map: ${membersMapPath}`);
   log(`Nginx container: ${NGINX_CONTAINER} (${NGINX_IMAGE}, bound to ${NGINX_PORT_BIND})`);
-  log(`UI: ${GATEWAY_URL}/ui/ (Flow and Members pages, read-only; HTTP Basic auth UI_USER/UI_PASS from .env; container ${UI_CONTAINER}, image ${UI_IMAGE})`);
+  log(`UI: ${GATEWAY_URL}/ui/ (Flow, Members and Lessons pages with HTTP Basic auth UI_USER/UI_PASS from .env, container ${UI_CONTAINER}, image ${UI_IMAGE})`);
   log(`UI snapshot: ${path.join(inputs.repoRoot, 'ui-data')} (mounted read-only at ${UI_DATA_DIR}; rerun .factory/install.sh from the project root to refresh)`);
   log('Routes:');
   for (const member of inputs.members) {
@@ -482,6 +488,7 @@ async function main() {
       log(`Docker network ${NETWORK} already exists`);
     }
 
+    const reviewKey = configureReview(inputs);
     reconcileMembers(docker, inputs, imageId);
 
     log('Waiting for member containers to become Docker-healthy');
@@ -504,6 +511,7 @@ async function main() {
       snapshotHash: uiSnapshot.snapshotHash,
       snapshotDir: uiSnapshotDir,
       memberApiToken: inputs.memberApiToken,
+      reviewKey,
       uiUser: inputs.uiUser,
       uiPass: inputs.uiPass,
     });

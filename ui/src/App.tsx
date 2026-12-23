@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
-import { Factory, RefreshCw, Workflow, Users } from 'lucide-react';
+import { BookOpen, Factory, RefreshCw, Workflow, Users } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from './components/ui/alert';
 import { Button } from './components/ui/button';
@@ -8,6 +8,7 @@ import { fetchConfig, fetchStatus } from './lib/api';
 import { formatDateTime } from './lib/format';
 import type { StatusSnapshot, UiConfig } from './lib/types';
 import FlowPage from './pages/FlowPage';
+import LessonsPage from './pages/LessonsPage';
 import MembersPage from './pages/MembersPage';
 
 const STATUS_POLL_INTERVAL_MS = 60000;
@@ -104,7 +105,7 @@ export default function App() {
               <Factory className="h-6 w-6 text-primary" aria-hidden="true" />
               <div>
                 <p className="text-sm font-semibold leading-tight">Local Agent Factory</p>
-                <p className="text-xs text-muted-foreground">Read-only local dashboard</p>
+                <p className="text-xs text-muted-foreground">Local dashboard</p>
               </div>
             </div>
             <nav aria-label="Main navigation" className="flex items-center gap-1">
@@ -116,6 +117,10 @@ export default function App() {
                 <Users className="h-4 w-4" aria-hidden="true" />
                 Members
               </NavLink>
+              <NavLink to="/lessons" className={navLinkClass}>
+                <BookOpen className="h-4 w-4" aria-hidden="true" />
+                Lessons
+              </NavLink>
             </nav>
           </div>
 
@@ -125,7 +130,7 @@ export default function App() {
                 Last updated:{' '}
                 <span className="font-medium text-foreground">{formatDateTime(lastUpdated)}</span>
               </div>
-              <div>Status auto-refreshes every 60s; Refresh reloads open documents</div>
+              <div>Status updates every 60s. Refresh reloads documents and lessons.</div>
             </div>
             <Button
               type="button"
@@ -133,7 +138,7 @@ export default function App() {
               size="sm"
               onClick={() => void handleRefresh()}
               disabled={refreshing}
-              aria-label="Refresh configuration, status, and open member documents"
+              aria-label="Refresh configuration, status, lessons and open documents"
             >
               <RefreshCw
                 className={refreshing ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'}
@@ -179,14 +184,17 @@ export default function App() {
               />
             }
           />
+          <Route path="/lessons" element={
+            <LessonsPage config={config} error={configError} refreshToken={refreshToken} />
+          } />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
 
       <footer className="mx-auto max-w-6xl px-4 pb-8 text-xs text-muted-foreground sm:px-6">
-        View-only local UI. Configuration and flow come from the deployment snapshot; rerun
+        Configuration and flow come from the deployment snapshot. Rerun
         .factory/install.sh to update them. Member documents on the Members page are loaded live
-        from each member container; press Refresh to reload open viewers.
+        from each member container.
       </footer>
     </div>
   );

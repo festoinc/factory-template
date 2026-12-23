@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Read-only local dashboard for the Local Agent Factory",
+  "description": "Local dashboard for the Local Agent Factory",
   "engines": {
     "node": ">=24"
   },

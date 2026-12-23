@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 
+import { writeFileAtomic } from './atomic.mjs';
 import { ConfigError } from './errors.mjs';
 import { setSecrets } from './redact.mjs';
 
@@ -458,6 +459,22 @@ export function loadAndValidateInputs(repoRoot) {
   };
 }
 
+// Keep the master key outside every member mount. Each member receives only
+// the digest of its route-specific UI credential.
+export function configureReview(inputs) {
+  const file = path.join(inputs.repoRoot, 'members', '.lesson-review-key');
+  if (!fs.existsSync(file)) writeFileAtomic(file, crypto.randomBytes(32).toString('hex'), 0o600);
+  const reviewKey = fs.readFileSync(file, 'utf8').trim();
+  if (!/^[a-f0-9]{64}$/.test(reviewKey)) throw new ConfigError('Invalid lesson review key');
+  inputs.secrets.push(reviewKey);
+  setSecrets(inputs.secrets);
+  for (const member of inputs.members) {
+    const credential = crypto.createHmac('sha256', reviewKey).update(member.route).digest('hex');
+    member.env.LESSON_REVIEW_HASH = crypto.createHash('sha256').update(credential).digest('hex');
+  }
+  return reviewKey;
+}
+
 export function computeMemberSpecHash(member, imageId) {
   const payload = {
     kind: 'member',
@@ -495,6 +512,7 @@ export function computeUiSpecHash({
   mountMode,
   port,
   token,
+  reviewKey,
   uiUser,
   uiPass,
 }) {
@@ -510,6 +528,7 @@ export function computeUiSpecHash({
     mountTarget,
     mountMode,
     port,
+    reviewKeySha256: sha256(reviewKey ?? ''),
     tokenSha256: sha256(typeof token === 'string' ? token : ''),
     uiUser: typeof uiUser === 'string' ? uiUser : '',
     uiPassSha256: sha256(typeof uiPass === 'string' ? uiPass : ''),
