@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -150,8 +151,90 @@ function readTextFile(filePath, label) {
   return fs.readFileSync(filePath, 'utf8');
 }
 
+function computeSnapshotHashFromDisk(root, relativeFiles) {
+  const hash = crypto.createHash('sha256');
+  const keys = [...relativeFiles].sort();
+  for (const key of keys) {
+    const content = fs.readFileSync(path.join(root, ...key.split('/')), 'utf8');
+    hash.update(key);
+    hash.update('\0');
+    hash.update(content);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function resolveVersionedRoot(dataDir) {
+  const base = path.resolve(dataDir);
+  const manifestPath = path.join(base, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) return null;
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  } catch {
+    throw new Error('UI snapshot manifest.json is invalid JSON');
+  }
+  if (!isPlainObject(manifest)) {
+    throw new Error('UI snapshot manifest.json must contain a JSON object');
+  }
+  if (manifest.schemaVersion !== 2 || typeof manifest.directory !== 'string') {
+    return { legacy: true, manifest, manifestPath, root: base };
+  }
+  if (typeof manifest.generation !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(manifest.generation)) {
+    throw new Error('UI snapshot manifest generation is invalid');
+  }
+  if (typeof manifest.snapshotHash !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.snapshotHash)) {
+    throw new Error('UI snapshot manifest snapshotHash is invalid');
+  }
+  if (manifest.directory !== `generations/${manifest.generation}`) {
+    throw new Error('UI snapshot manifest directory does not match its generation');
+  }
+  const root = path.resolve(base, ...manifest.directory.split('/'));
+  const prefix = `${base}${path.sep}`;
+  if (!root.startsWith(prefix)) {
+    throw new Error('UI snapshot manifest directory escapes the snapshot root');
+  }
+  const files = Array.isArray(manifest.files)
+    ? manifest.files.filter((entry) => typeof entry === 'string' && entry.length > 0)
+    : [];
+  if (files.length === 0 || !files.includes('config.json')) {
+    throw new Error('UI snapshot manifest file list is invalid');
+  }
+  for (const relative of files) {
+    if (relative.includes('\\') || relative.startsWith('/') || relative.split('/').some((part) => part === '' || part === '.' || part === '..')) {
+      throw new Error('UI snapshot manifest contains an invalid file path');
+    }
+    const target = path.join(root, ...relative.split('/'));
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+      throw new Error(`UI snapshot generation is missing ${relative}`);
+    }
+  }
+  const expectedRevision = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({
+      schemaVersion: manifest.schemaVersion,
+      generation: manifest.generation,
+      snapshotHash: manifest.snapshotHash,
+      directory: manifest.directory,
+      files: [...manifest.files].sort(),
+    }))
+    .digest('hex');
+  if (manifest.revision !== expectedRevision) {
+    throw new Error('UI snapshot manifest revision mismatch');
+  }
+  const hashFiles = files.filter((entry) => entry !== 'manifest.json');
+  const actualHash = computeSnapshotHashFromDisk(root, hashFiles);
+  if (actualHash !== manifest.snapshotHash) {
+    throw new Error('UI snapshot generation content does not match its expected revision');
+  }
+  return { legacy: false, manifest, manifestPath, root };
+}
+
 export function loadSnapshot(dataDir) {
-  const root = path.resolve(dataDir);
+  const resolved = resolveVersionedRoot(dataDir);
+  const root = resolved ? resolved.root : path.resolve(dataDir);
+  const manifest = resolved ? resolved.manifest : null;
+  const manifestPath = resolved ? resolved.manifestPath : path.join(root, 'manifest.json');
   const configPath = path.join(root, 'config.json');
   let rawConfig;
   try {
@@ -179,19 +262,30 @@ export function loadSnapshot(dataDir) {
 
   let snapshotHash = null;
   let schemaVersion = 1;
-  const manifestPath = path.join(root, 'manifest.json');
-  if (fs.existsSync(manifestPath)) {
+  let generation = null;
+  let manifestRevision = null;
+  if (manifest) {
+    if (typeof manifest.snapshotHash === 'string') snapshotHash = manifest.snapshotHash;
+    if (Number.isInteger(manifest.schemaVersion) && manifest.schemaVersion !== 2) {
+      schemaVersion = manifest.schemaVersion;
+    }
+    if (typeof manifest.generation === 'string') generation = manifest.generation;
+    if (typeof manifest.revision === 'string') manifestRevision = manifest.revision;
+  } else if (fs.existsSync(manifestPath)) {
     try {
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (isPlainObject(manifest)) {
-        if (typeof manifest.snapshotHash === 'string') snapshotHash = manifest.snapshotHash;
-        if (Number.isInteger(manifest.schemaVersion)) schemaVersion = manifest.schemaVersion;
+      const legacy = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (isPlainObject(legacy)) {
+        if (typeof legacy.snapshotHash === 'string') snapshotHash = legacy.snapshotHash;
+        if (Number.isInteger(legacy.schemaVersion)) schemaVersion = legacy.schemaVersion;
       }
     } catch {
       // Manifest is informational; ignore malformed metadata.
     }
   }
   if (Number.isInteger(rawConfig.schemaVersion)) schemaVersion = rawConfig.schemaVersion;
+  if (resolved && resolved.legacy && manifest && Number.isInteger(manifest.schemaVersion)) {
+    schemaVersion = manifest.schemaVersion;
+  }
 
   const agents = new Map();
   for (const member of members) {
@@ -211,7 +305,12 @@ export function loadSnapshot(dataDir) {
     flow,
     members,
     projectMarkdown,
-    snapshot: { schemaVersion, hash: snapshotHash },
+    snapshot: {
+      schemaVersion,
+      hash: snapshotHash,
+      ...(generation ? { generation } : {}),
+      ...(manifestRevision ? { revision: manifestRevision } : {}),
+    },
     agents,
     getConfig() {
       return {
@@ -220,7 +319,12 @@ export function loadSnapshot(dataDir) {
         flow: cloneJson(flow),
         stages: cloneJson(flow.stages),
         members: cloneJson(members),
-        snapshot: { schemaVersion, hash: snapshotHash },
+        snapshot: {
+          schemaVersion,
+          hash: snapshotHash,
+          ...(generation ? { generation } : {}),
+          ...(manifestRevision ? { revision: manifestRevision } : {}),
+        },
       };
     },
     getAgent(route) {

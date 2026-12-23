@@ -5,6 +5,7 @@ import YAML from 'yaml';
 
 import { writeFileAtomic } from './atomic.mjs';
 import { ConfigError, InstallError } from './errors.mjs';
+import { renderEffectiveAgentsMd } from './role.mjs';
 import { redact } from './redact.mjs';
 
 const FLOW_STAGE_FIELDS = [
@@ -141,18 +142,9 @@ export function loadFlowDefinition(repoRoot) {
 }
 
 export function buildEffectiveAgentMd(roleContent) {
-  const role = typeof roleContent === 'string' ? roleContent : '';
-  const pointerLines = new Set([MEMBER_TASKS_POINTER_LINE, MEMBER_AGENT_POINTER_LINE]);
-  const filtered = role
-    .split(/\r?\n/)
-    .filter((line) => !pointerLines.has(line))
-    .join('\n');
-  const pointerBlock = `${MEMBER_TASKS_POINTER_LINE}\n\n${MEMBER_AGENT_POINTER_LINE}\n`;
-  if (filtered.trim().length === 0) {
-    return pointerBlock;
-  }
-  const base = filtered.endsWith('\n') ? filtered : `${filtered}\n`;
-  return `${base}\n${pointerBlock}`;
+  const rendered = renderEffectiveAgentsMd(typeof roleContent === 'string' ? roleContent : '', [], true);
+  if (!rendered.ok) throw new ConfigError(rendered.error);
+  return rendered.content;
 }
 
 export function computeSnapshotHash(files) {
@@ -241,35 +233,213 @@ function pruneSnapshotDir(dir, targetDir, desired, relativeBase = '') {
   }
 }
 
-export function writeUiSnapshot(repoRoot, snapshot) {
-  const targetDir = path.join(repoRoot, 'ui-data');
-  try {
-    fs.mkdirSync(targetDir, { recursive: true });
-    const desired = new Map();
-    for (const [relative, content] of snapshot.files) {
-      const normalized = relative.split(path.sep).join('/');
-      desired.set(normalized, content);
+function snapshotRelativeFiles(snapshot) {
+  const desired = new Map();
+  for (const [relative, content] of snapshot.files) {
+    const normalized = String(relative).split(path.sep).join('/');
+    if (
+      normalized.length === 0 ||
+      normalized.startsWith('/') ||
+      normalized.split('/').some((part) => part === '..' || part === '.' || part === '')
+    ) {
+      throw new InstallError(`Invalid snapshot file path: ${relative}`);
     }
-    pruneSnapshotDir(targetDir, targetDir, desired);
-    for (const [relative, content] of desired) {
-      const filePath = path.resolve(targetDir, ...relative.split('/'));
-      const targetPrefix = targetDir.endsWith(path.sep) ? targetDir : `${targetDir}${path.sep}`;
-      if (!filePath.startsWith(targetPrefix)) {
-        throw new InstallError(`Refusing to write snapshot file outside ${targetDir}: ${relative}`);
+    desired.set(normalized, content);
+  }
+  return desired;
+}
+
+function ensureSnapshotDirSafe(targetDir) {
+  const resolved = path.resolve(targetDir);
+  const base = path.resolve(targetDir);
+  if (resolved !== base) throw new InstallError(`Invalid snapshot directory: ${targetDir}`);
+  return resolved;
+}
+
+function writeSnapshotFiles(dir, desired) {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [relative, content] of desired) {
+    const filePath = path.resolve(dir, ...relative.split('/'));
+    const prefix = dir.endsWith(path.sep) ? dir : `${dir}${path.sep}`;
+    if (!filePath.startsWith(prefix)) {
+      throw new InstallError(`Refusing to write snapshot file outside ${dir}: ${relative}`);
+    }
+    let existing = null;
+    try {
+      existing = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      existing = null;
+    }
+    if (existing === content) continue;
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    writeFileAtomic(filePath, content, 0o644);
+  }
+}
+
+function pruneUnusedFiles(dir, desired, relativeBase = '') {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const relative = relativeBase ? `${relativeBase}/${entry.name}` : entry.name;
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      pruneUnusedFiles(fullPath, desired, relative);
+      try {
+        if (fs.readdirSync(fullPath).length === 0) fs.rmdirSync(fullPath);
+      } catch {
+        // Ignore races.
       }
+    } else if (!desired.has(relative)) {
+      fs.rmSync(fullPath, { force: true });
+    }
+  }
+}
+
+export function validateGeneratedSnapshot(snapshot) {
+  const desired = snapshotRelativeFiles(snapshot);
+  if (!desired.has('config.json')) throw new InstallError('UI snapshot is missing config.json');
+  let parsedConfig;
+  try {
+    parsedConfig = JSON.parse(desired.get('config.json'));
+  } catch {
+    throw new InstallError('UI snapshot config.json is invalid JSON');
+  }
+  if (!parsedConfig || typeof parsedConfig !== 'object' || !Array.isArray(parsedConfig.members)) {
+    throw new InstallError('UI snapshot config.json is missing members');
+  }
+  for (const [relative, content] of desired) {
+    if (typeof content !== 'string') {
+      throw new InstallError(`UI snapshot file ${relative} is not text`);
+    }
+    if (Buffer.byteLength(content, 'utf8') > 2 * 1024 * 1024) {
+      throw new InstallError(`UI snapshot file ${relative} exceeds size limit`);
+    }
+  }
+  return desired;
+}
+
+export function buildSnapshotManifest(snapshot, { generation } = {}) {
+  const gen = generation || `gen-${snapshot.snapshotHash.slice(0, 20)}`;
+  if (!/^[a-zA-Z0-9._-]+$/.test(gen)) {
+    throw new InstallError(`Invalid UI snapshot generation: ${gen}`);
+  }
+  const manifest = {
+    schemaVersion: 2,
+    generation: gen,
+    snapshotHash: snapshot.snapshotHash,
+    directory: `generations/${gen}`,
+    files: [...snapshot.files.keys()].map((key) => key.split(path.sep).join('/')).sort(),
+  };
+  manifest.revision = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({
+      schemaVersion: manifest.schemaVersion,
+      generation: manifest.generation,
+      snapshotHash: manifest.snapshotHash,
+      directory: manifest.directory,
+      files: manifest.files,
+    }))
+    .digest('hex');
+  return manifest;
+}
+
+export function readUiSnapshotManifest(repoRoot) {
+  const manifestPath = path.join(repoRoot, 'ui-data', 'manifest.json');
+  if (!fs.existsSync(manifestPath)) return null;
+  try {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    return manifest && typeof manifest === 'object' ? { manifest, manifestPath } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeVersionedUiSnapshot(repoRoot, snapshot, { generation } = {}) {
+  const targetDir = path.join(repoRoot, 'ui-data');
+  const desired = validateGeneratedSnapshot(snapshot);
+  const manifest = buildSnapshotManifest(snapshot, { generation });
+  const generationDir = path.join(targetDir, 'generations', manifest.generation);
+  try {
+    fs.mkdirSync(path.join(targetDir, 'generations'), { recursive: true });
+    // Stage files under a temporary directory, then move into place so the
+    // manifest can never reference a partially written generation.
+    const tempDir = path.join(
+      targetDir,
+      'generations',
+      `.stage-${manifest.generation}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`,
+    );
+    fs.mkdirSync(tempDir, { recursive: true });
+    try {
+      writeSnapshotFiles(tempDir, desired);
       let existing = null;
       try {
-        existing = fs.readFileSync(filePath, 'utf8');
+        existing = fs.readFileSync(path.join(generationDir, 'manifest.json'), 'utf8');
       } catch {
         existing = null;
       }
-      if (existing === content) continue;
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      writeFileAtomic(filePath, content, 0o644);
+      const generationMeta = `${JSON.stringify({ generation: manifest.generation, snapshotHash: manifest.snapshotHash }, null, 2)}\n`;
+      if (existing !== generationMeta) {
+        fs.mkdirSync(generationDir, { recursive: true });
+        for (const [relative] of desired) {
+          const source = path.join(tempDir, ...relative.split('/'));
+          const dest = path.join(generationDir, ...relative.split('/'));
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          if (fs.existsSync(dest)) {
+            let same = false;
+            try {
+              same = fs.readFileSync(source, 'utf8') === fs.readFileSync(dest, 'utf8');
+            } catch {
+              same = false;
+            }
+            if (same) continue;
+          }
+          fs.copyFileSync(source, dest);
+        }
+        writeFileAtomic(path.join(generationDir, 'manifest.json'), generationMeta, 0o644);
+      }
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
-    return targetDir;
+    const previous = readUiSnapshotManifest(repoRoot);
+    const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+    const manifestPath = path.join(targetDir, 'manifest.json');
+    let currentText = null;
+    try {
+      currentText = fs.readFileSync(manifestPath, 'utf8');
+    } catch {
+      currentText = null;
+    }
+    if (currentText !== manifestText) {
+      writeFileAtomic(manifestPath, manifestText, 0o644);
+    }
+    // Keep the current and previous generation directories for rollback; prune older ones.
+    const keep = new Set([manifest.generation]);
+    if (previous && previous.manifest && typeof previous.manifest.generation === 'string') {
+      keep.add(previous.manifest.generation);
+    }
+    const gensRoot = path.join(targetDir, 'generations');
+    if (fs.existsSync(gensRoot)) {
+      for (const entry of fs.readdirSync(gensRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        if (entry.name.startsWith('.stage-')) continue;
+        if (!keep.has(entry.name)) {
+          fs.rmSync(path.join(gensRoot, entry.name), { recursive: true, force: true });
+        }
+      }
+    }
+    return {
+      dir: targetDir,
+      generationDir,
+      generation: manifest.generation,
+      manifestPath,
+      manifest,
+      snapshotHash: snapshot.snapshotHash,
+    };
   } catch (err) {
     if (err instanceof InstallError) throw err;
     throw new InstallError(`Failed to write UI snapshot at ${targetDir}: ${err.message}`);
   }
+}
+
+export function writeUiSnapshot(repoRoot, snapshot, options = {}) {
+  return writeVersionedUiSnapshot(repoRoot, snapshot, options).dir;
 }

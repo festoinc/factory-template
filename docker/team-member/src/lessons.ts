@@ -60,6 +60,26 @@ export function enqueueCandidates(db: DatabaseSync, taskId: string, input: unkno
 export class LessonStore {
   constructor(private readonly db: DatabaseSync, private readonly config: AppConfig) {}
 
+  private lifecycleState(): string {
+    try {
+      const row = this.db.prepare("SELECT value FROM meta WHERE key = 'lifecycle_state'").get() as { value?: string } | undefined;
+      return typeof row?.value === "string" && row.value.length > 0 ? row.value : "ready";
+    } catch {
+      return "ready";
+    }
+  }
+
+  private assertCriticalWritable(): void {
+    const state = this.lifecycleState();
+    if (state === "ready") return;
+    const error = new Error(state === "draining" ? "member is draining; retry later" : "member is not accepting changes") as Error & { status?: number; code?: string; retryAfter?: number; state?: string };
+    error.status = 409;
+    error.code = state === "draining" ? "member_draining" : state === "held" ? "member_held" : "member_retired";
+    error.retryAfter = 5;
+    error.state = state;
+    throw error;
+  }
+
   list(): Lesson[] {
     return this.db.prepare("SELECT * FROM lesson_candidates ORDER BY created_at DESC, rowid DESC")
       .all() as unknown as Lesson[];
@@ -73,6 +93,7 @@ export class LessonStore {
 
   // Commit the decision before touching disk. An interrupted write is safe to replay.
   review(id: string, status: Decision, severity: Severity): Lesson | "missing" | "conflict" {
+    if (status === "approved" && severity === "critical") this.assertCriticalWritable();
     const changed = this.db.prepare(`UPDATE lesson_candidates SET status = ?, severity = ?, reviewed_at = ?
       WHERE id = ? AND status = 'pending'`).run(status, severity, new Date().toISOString(), id);
     const row = this.db.prepare("SELECT * FROM lesson_candidates WHERE id = ?").get(id) as unknown as Lesson | undefined;
@@ -91,6 +112,7 @@ export class LessonStore {
 
   private publish(row: Lesson): void {
     if (row.severity === "critical") {
+      this.assertCriticalWritable();
       const file = path.join(this.config.agentDir, "AGENTS.md");
       const rendered = renderEffectiveAgentsMd(readDocumentContent(file) ?? "", this.criticalRules(), true);
       if (!rendered.ok || Buffer.byteLength(rendered.content) > MAX_DOCUMENT_BYTES) {

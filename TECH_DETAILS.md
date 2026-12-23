@@ -9,15 +9,19 @@ Factory. For first-time setup, follow [INSTALLATION.md](INSTALLATION.md).
 Project root (regular non-git folder after install)
   ├─ AGENTS.md                 # manager instructions (project root)
   └─ .factory/                 # factory home: all factory files + state
-      ├─ install.sh, stop.sh, delete.sh, tools/, docker/, ui/, templates/, docs...
+      ├─ install.sh, team.sh, stop.sh, delete.sh, emergency-stop.sh, tools/, docker/, ui/, templates/, docs...
       ├─ .env, global_config.yaml, PROJECT.md, flow.yaml,
       │  how_to_work_with_tasks.md, instruction files
-      ├─ members-map.yaml
+      ├─ members-map.yaml, workflows/generation-<N>.yaml  # published manager state (+ generation)
+      ├─ runtime/installation-id, applied.json, pending.json, operations/, install.lock
+      ├─ nginx/conf.d/members.conf, nginx/staged/...  # active include dir + staging
+      ├─ ui-data/manifest.json, generations/<gen>/... # versioned read-only UI snapshots
       └─ members/<route>/workspace, members/<route>/data
               │
 Manager Pi session (cwd = project root)
   ├─ reads AGENTS.md, .factory/PROJECT.md, .factory/how_to_work_with_tasks.md,
-  │  .factory/flow.yaml, .factory/members-map.yaml
+  │  .factory/members-map.yaml and its published workflow_file
+  │  (.factory/workflows/generation-<N>.yaml)
   ├─ prepares handoffs in .factory/members/<route>/workspace
   ├─ tracks tasks via gh / configured external tracker/chat
   └─ HTTP + Bearer token → http://127.0.0.1:9000/v1/<route>/...
@@ -52,9 +56,13 @@ tools/install/        Installer implementation (Node 24, YAML parsing, snapshots
 templates/            PROJECT.md, flow.yaml, manager AGENTS.md templates
 how_to_work_with_tasks.md  Shared task/result contract (report_result, statuses, API)
 phases/               Design specs / decision history per phase
-install.sh            Bootstrap + build/reconcile/health-check the factory
-stop.sh               Gracefully stop managed containers (preserve data)
-delete.sh             Tear down containers/network and delete runtime state
+install.sh            Bootstrap + build/reconcile/health-check the factory (+ --plan migration)
+team.sh               Routine plan/apply/recover for a running factory
+stop.sh               Gracefully stop this installation's containers (preserve data)
+delete.sh             Tear down this installation + delete runtime state
+tools/install/emergency-stop.sh  Launcher template (installer writes embedded-path launcher)
+tools/install/phase16-fixtures.mjs  Reusable fake Docker/member fixtures for tests
+tools/install/smoke-phase16.mjs  Guarded disposable end-to-end harness
 .env.example          Shared secrets template
 global_config.example.yaml  Member roster template
 INSTALLATION.md       Step-by-step first-time install instructions for an AI agent
@@ -70,12 +78,14 @@ and re-executes `.factory/install.sh`. The project root then contains only:
 <project-root>/
   AGENTS.md            # manager instructions (created in installation Step 10)
   .factory/            # factory home: everything factory-related
-    install.sh stop.sh delete.sh tools/ docker/ ui/ templates/ phases/ docs...
+    install.sh team.sh stop.sh delete.sh emergency-stop.sh tools/ docker/ ui/ templates/ phases/ docs...
     .env global_config.yaml PROJECT.md flow.yaml how_to_work_with_tasks.md
     <instruction files, e.g. roles/*.md>
-    members-map.yaml   # generated
-    nginx/members.conf # generated
-    ui-data/           # sanitized UI snapshot (generated)
+    members-map.yaml      # generated, generation + workflow_file pointer
+    workflows/generation-<N>.yaml  # immutable full workflow copy matching map generation
+    runtime/              # private installation id, applied state, lock, journal/operations
+    nginx/conf.d/members.conf  # generated, mounted read-only as a directory
+    ui-data/manifest.json + generations/<gen>/  # versioned sanitized UI snapshots
     members/<route>/workspace + members/<route>/data
 ```
 
@@ -190,7 +200,8 @@ Validation runs before Docker changes:
   `/data/docs/how_to_work_with_tasks.md`; content participates in the member spec
   hash.
 - `.factory/global_config.yaml` requires global `provider` and at least one member.
-  Member keys are route names matching `^[a-z0-9][a-z0-9-]*$`; `nginx` is reserved.
+  Member keys are route names matching `^[a-z0-9][a-z0-9-]*$`; `nginx` and `ui` are
+  reserved (and generated companion names cannot collide).
   Supported member keys: `model`, `instruction_file`, `image`, `dockerfile`,
   `docker_access`, `resources`, `docker_resources`, `playwright`, `git_access`,
   `git_repo`, `git_ssh_key`, `git_ssh_key_file`.
@@ -245,7 +256,9 @@ Reconciliation is idempotent:
   for working `docker --version`, `docker buildx version` and `docker compose
   version` before any running member is replaced.
 - `.factory/members/<route>/{workspace,data}` are created if missing and preserved.
-- Containers are labeled `factory.managed=true`; members have `factory.role=member`
+  Paths that escape the factory home (including symlink escapes) are rejected.
+- Containers are labeled `factory.managed=true` and `factory.installation=<id>` (plus
+  `factory.role`/`factory.route`); members have `factory.role=member`
   and `factory.route=<route>` plus `factory.image=<id>`,
   `factory.image-profile=<profile>` and `factory.image-tag=<tag>`; UI
   `factory.role=ui`; nginx `factory.role=nginx`. Config/image profile/image
@@ -282,7 +295,9 @@ Reconciliation is idempotent:
   Dockerfile contents/paths, Docker host/socket paths, SSH keys or credentials.
   Member documents, live environment/engine status and on-demand container/log views
   on the Members page are fetched through the UI backend, not from the snapshot.
-- `.factory/members-map.yaml` and `.factory/nginx/members.conf` are written atomically.
+- `.factory/members-map.yaml`, immutable `.factory/workflows/generation-<N>.yaml`
+  files and `.factory/nginx/conf.d/members.conf` are written atomically; the active nginx config
+  directory is mounted read-only and staged/backup files stay outside it.
 - `factory-ui` is started before nginx reload so Docker DNS resolves it.
 - Install verifies Docker health, `/health` and authenticated `/status` through nginx
   for every member, and UI reachability (`/` and `/api/ui/config`). Never prints
@@ -292,7 +307,8 @@ Reconciliation is idempotent:
 
 - Image `nginx:1.27-alpine`, container `factory-nginx` on `factory-net`, host bind
   `127.0.0.1:9000:80`.
-- Generated config `.factory/nginx/members.conf`:
+- Generated config `.factory/nginx/conf.d/members.conf` (directory mounted read-only
+  at `/etc/nginx/conf.d`; routine apply replaces it atomically and reloads):
   - `/v1/<route>/...` → `http://factory-<route>:8080/api/v1/...` (includes task,
     status, session, and `/files/...` document endpoints)
   - `= /v1/<route>/health` → `http://factory-<route>:8080/health`
@@ -597,6 +613,229 @@ Cancellation is covered by member unit tests and can be checked manually by star
 a long task, cancelling it, and confirming the inner `ps`/`volume`/`network` lists are
 clean with the next task able to publish the same port.
 
+## Routine team lifecycle (Phase 16)
+
+Phase 16 extends the same installer code and Docker client with `.factory/team.sh
+plan|apply|recover`, sharing member comparison/execution code with `install.sh`.
+
+### State, identity and locking (`tools/install/state.mjs`)
+
+- `.factory/runtime/` is a private directory outside member/UI mounts, operator-only
+  (`0700`) with private files mode `0600`, written atomically.
+- `installation-id` is a stable random identifier created by setup. New gateway, UI,
+  member, companion and network resources carry `factory.installation=<id>` in
+  addition to existing role/route/management labels. Legacy members verified during
+  migration may be recorded by container ID until their next required replacement.
+- `applied.json` (schema version 1) records generation, shared configuration
+  fingerprints (hashes, never secret values), pinned profile/recipe image IDs, active
+  routes and owned container IDs, runtime fingerprints/safe summaries, host and live
+  role digests, retired route records (last digests and retained paths) and generated
+  output revisions/generations.
+- `pending.json` + `operations/<operation-id>/` hold the operation ID, phase,
+  expected IDs, affected routes, journaled rollback references and pending-only role
+  backups. Raw Docker inspect output, environment values, tokens, private keys and
+  task content are never persisted there. Backups are removed after successful
+  cleanup.
+- `install.lock` serializes install, apply, recovery and deletion. It records PID,
+  hostname, process start time, owner/operation and a random token; stale locks are
+  detected by verifying process liveness/start time rather than age, and release only
+  removes a lock with the matching token. A second writer fails with active-operation
+  and recovery guidance. Preview reports an in-progress operation without writing.
+
+### Planner and action selection (`tools/install/plan.mjs`, `role.mjs`)
+
+`planTeam()` validates the complete desired team before any mutation: strict YAML,
+route reservation/collisions (`nginx`, `ui`, generated companion names), readable
+role files, canonical role validation (line endings, recognized pointer lines, valid
+managed lesson block, malformed markers, UTF-8/NUL/empty/256 KiB limits), unique flow
+stage IDs, owner/member semantics and explicit transition targets, and path/symlink
+escape checks. It inspects actual Docker state read-only, verifies ownership labels,
+expected names, network attachment, canonical mount sources and expected IDs, and
+uses side-effect-free member lifecycle/role reads (HTTP GET with local-control
+fallback) so preview never creates a Pi session or writes state.
+
+Runtime comparison shares `computeMemberSpecHash` with the installer: effective
+environment, mounts, image identity/profile and capabilities are included while role
+file **contents** are excluded (its bind source path and key-file contents remain
+sensitive). Unchanged profiles stay pinned by image ID (a moved mutable tag cannot
+change running/new members sharing that profile); newly requested profiles/changed
+custom recipes are built once in apply preflight before draining and launched by
+resolved ID. Shared provider/credential/review-key/seed/UI-source changes are
+reported with all affected routes and blocked for explicit installer handling.
+
+Role decisions use the last committed host/live digests: equal roles skip writes;
+host unchanged + live differs preserves and displays the live override; host changed
+with live still at the previous host applies host text during drain; host changed
+with a distinct override (or no baseline with differing copies) blocks with
+`--role-source <route>=file|live`; lessons/pointer-only changes leave the role alone.
+`--restore` is required to reuse a retired identity and checks retained directories,
+unfinished task counts and retained role digests; preview marks live verification
+pending. Retiring a route still referenced by a workflow stage blocks with the stage
+ID before Docker changes.
+
+`formatPlan` prints stable route-sorted rows with action/reason/workload/retained
+data/shared service actions (`gateway`, `manager`, `dashboard`), warnings, blockers,
+explicit `No changes.` and effective drain timeout diagnostics.
+
+### Apply sequence, rollback and recovery (`tools/install/apply.mjs`)
+
+An apply is an ordered journaled state machine:
+
+1. **Preflight**: acquire lock, verify no pending journal, recompute/print plan,
+   build/resolve needed images, recheck input fingerprints after builds, save
+   previous generated outputs and journal intent.
+2. **Stage**: create only needed dirs/networks/engines and canonical held candidates
+   (`FACTORY_START_HELD_OPERATION=<op>`); wait health and local held control before
+   routing. Staged additions stay out of manager/gateway/UI.
+3. **Drain**: start drain only on affected members, wait for all to reach zero
+   queued/running, then hold. Accepted tasks keep running; no task is cancelled.
+   Timeout (`--drain-timeout`, default 300s) resumes every held/draining route under
+   the operation, preserves tasks/assignments, removes staged additions, preserves
+   new user data/staged marker and reports blocking route/task/queued count.
+   Unreachable members leave the journal pending (`3`) rather than guessing.
+4. **Cutover**: gateway enters retryable `503` maintenance only for replacement routes
+   and withdraws retiring routes; old members stop gracefully, are verified stopped
+   and renamed to unique rollback names; engines are started before replacement
+   workers and stopped after old workers; new members start under canonical names
+   with original mounts and held admission. Retiring members finalize `retired`
+   lifecycle state before container removal.
+5. **Verify**: local candidate probes check Docker health, model/provider/requested
+   model, tool flags, Playwright readiness, engine readiness, actual image ID/labels,
+   role digest and exact pointer/lesson structure. Document changes are applied once
+   with conditional `If-Match`; previous role backups let rollback refuse to overwrite
+   a later edit. A failed restore leaves the identity retired.
+6. **Publish**: validate staged nginx config with `nginx -t` in network/mount context,
+   atomically replace `nginx/conf.d/members.conf`, reload nginx and verify fresh
+   connections/auth/public health/retired-route absence; publish
+   immutable full generation `.factory/workflows/generation-<N>.yaml` before `members-map.yaml`; switch UI manifest to a new
+   versioned generation and verify `/api/ui/config` generation/route set/auth.
+   Text-only role updates avoid gateway reloads.
+7. **Commit & resume**: atomically advance `applied.json` generation, then resume
+   surviving held members, verify ready admission, remove old/retired/obsolete
+   containers by verified ID/ownership, clean companion/network/socket resources
+   (preserving engine cache), remove staged markers/backups/journal last.
+
+Failures before commit restore previous names/containers/engines, conditionally
+restore roles, restore and revalidate generated outputs/gateway/manager/UI, resume
+drained routes and clean staged resources (exit `1`, or `3` if ambiguity remains with
+journal preserved). Failures after commit finish resume/cleanup for the committed
+generation and never revert a member that may have accepted work; incomplete
+cleanup keeps the journal for `.factory/team.sh recover` (second recovery no-op).
+`recoverTeam()` reads `applied.json` generation to decide rollback vs post-commit
+finish and inspects actual IDs/state before each step; manual recovery guidance covers
+lost containers or incompatible data migrations (documented in INSTALLATION.md).
+
+### Gateway, manager and dashboard publishing
+
+- Gateway mounts `.factory/nginx/conf.d` read-only as `/etc/nginx/conf.d` (not a
+  single file), so atomic replacement of `members.conf` is visible. Staged configs
+  and operation backups stay outside the active include pattern. Config values for
+  runtime/settings are separate from route generation; upstream replacement always
+  triggers validation/reload even when route text is unchanged. Existing auth
+  forwarding, 180s long-poll timeouts and loopback-only exposure are preserved.
+- `.factory/members-map.yaml` includes `generation` and `workflow_file:
+  workflows/generation-<N>.yaml`; the complete raw published workflow (all original fields/comments/human gates)
+  is staged before the map atomically switches. The manager template instructs
+  rereading the map before assignments, following the published workflow copy, using
+  live document GETs, honoring `member_draining` with `Retry-After` and retrying only
+  with the same idempotency key if the assignment remains valid, never rerouting
+  automatically or assigning human stages, and replacing stale manual roster tables.
+- UI snapshots are complete sanitized generations under `ui-data/generations/<gen>/`
+  switched by `ui-data/manifest.json` (schema version 2 with snapshot hash,
+  generation, file list and manifest revision). `ui/server/snapshot.mjs` validates
+  paths/files/hash/revision before loading; `ui/server/runtime.mjs` reloads new
+  manifests on requests and periodically, swapping snapshot and `StatusPoller`
+  together, stopping the old poller, discarding late responses and keeping the
+  previous pair/logging on invalid snapshots. `/api/ui/config` exposes snapshot
+  generation/revision; member status includes `admission_state`; Members shows
+  draining/held/unavailable states separately; retired route document/lesson/status
+  endpoints return 404.
+
+### Migration, stop and delete updates
+
+`.factory/install.sh --plan` previews migration without building images: ownership
+verification, required restarts, one-time maintenance downtime for legacy members
+that cannot enforce admission, gateway directory-mount/UI upgrades, legacy adoption
+notes and per-route role conflicts (`--role-source`/`--restore`). Actual migration
+keeps the review key/state, quiesces work before replacing legacy members, upgrades
+only components needing new images/mounts, records verified legacy IDs without
+forced fleet recreation just for hash/label format changes, and commits baselines so
+unchanged reinstall/apply is a no-op.
+
+`stop.sh` and `delete.sh` resolve the original factory home and fail closed unless
+`.factory-home`, a valid `runtime/installation-id` and matching
+`runtime/applied.json` exist. They filter by the recorded `factory.installation`
+(including staged/rollback resources and verified legacy container/network IDs) and
+verify each owned container's labels, name/route/role, mounts and network before
+mutating. Stop writes `runtime/emergency-stop.json`, fences a verified active writer
+by PID plus `/proc` start time (never signaling a reused unrelated PID or crossing
+hosts), preserves the journal/recovery point, and plan/apply/recover refuse until an
+explicit `.factory/install.sh` restart. Delete acquires the shared exclusive lock,
+checks pending/operation artifacts under it, verifies owned route networks and
+`factory-net` before clearing files, removes networks by verified ID, and aborts
+before deleting data on unverified/failed network cleanup while preserving unrelated
+containers/networks/images and inputs. The installed `.factory/emergency-stop.sh`
+embeds the absolute factory home so a copied launcher still targets only that
+installation.
+
+### Scripts and installer hardening (review follow-up)
+
+- `stop.sh`/`delete.sh` are thin wrappers around `tools/install/script-ops.mjs`;
+  they resolve an installed `.factory-home` and require a valid
+  `runtime/installation-id` plus matching `runtime/applied.json`; missing identity,
+  malformed state, foreign/unverified names, labels, canonical mounts, networks or
+  unreadable locks fail closed before Docker/file mutations. Verified legacy
+  container IDs recorded in applied state and staged/rollback resources are included;
+  `delete.sh` acquires the shared lock, checks pending/operation artifacts under it,
+  verifies route networks and `factory-net` ownership (including a recorded legacy
+  network ID), removes verified networks by ID, and aborts before data deletion on
+  unverified/failed network cleanup while preserving unrelated containers/networks/
+  images and inputs. `stop.sh` signals only a PID whose recorded `/proc` start time
+  still matches (reused PIDs and cross-host locks are never signaled), leaves the
+  journal/recovery point intact and writes the emergency marker. The installed
+  `.factory/emergency-stop.sh` embeds the absolute factory home and is refreshed
+  after successful upgrades so a copied launcher targets only that installation.
+- `tools/install/ownership.mjs` centralizes installation identity/mount/network/ID
+  verification for services, members, companions and legacy foundations
+  (`.factory-home` + published `members-map.yaml` + `factory-net`), rejecting foreign
+  or misidentified resources and mismatched networks even on fresh setup. Actual
+  upgrades in `install.mjs` use `runInstallUpgrade` with the shared planner/executor,
+  journal, role-source resolution, image/companion preflight, legacy maintenance
+  quiescence (strict status parsing rejects failed/unverifiable or contradictory
+  counts and restores previous routes without stopping busy workers), and explicit
+  installer restart of stopped verified resources in dependency order: engines,
+  workers, UI, then gateway, waiting for readiness before querying clients and
+  clearing the emergency marker only after verified success including no-op. Service
+  swaps are journaled (intent, previous/new IDs, rollback names and file backups)
+  before the first Docker/file mutation; partial failures and crashes are recovered
+  by `team.sh recover` before or after commit, verified replacement IDs are rechecked
+  before removal, and unverified replacements are never removed. Pending legacy
+  roster additions/removals stay separate from migration. `install.sh --plan`
+  performs no relocation, Git removal, dependency installation or state writes.
+  `runFreshInstallation` and `runInstallUpgrade` are injectable for fake-Docker
+  execution tests; entrypoint SSH key provisioning tracks factory-managed keys with
+  a digest marker, archives stale keys instead of reusing them, and never erases
+  user-modified files.
+- `phase16-review.test.mjs` is the permanent regression suite for strict legacy status
+  parsing/quiescence rollback, foreign/misidentified service/network/mount rejection
+  (including fresh setup), stopped-factory restart order and marker verification,
+  stopped pending pre/post-commit recovery, journaled service swap failure/crash
+  recovery and unverified-replacement refusal.
+- `phase16-entrypoint.test.mjs` verifies stale factory SSH key archival/no-reuse and
+  preservation of user-modified keys.
+- `ui/test/lifecycle-ui.test.mjs` covers versioned manifest validation, atomic
+  snapshot+poller swap, stale/invalid manifest fallback, retired member endpoints and
+  authorization. `tools/install/smoke-phase16.mjs` is the guarded disposable E2E
+  harness (`--check` fails closed unless disposable Docker settings are provided;
+  rejects default `/var/run/docker.sock` + `/run/docker.sock` aliases/realpaths and
+  `DOCKER_CONTEXT` overrides) covering install/lesson/document override,
+  add-while-busy and wait continuity, role-only drain with racing submission,
+  combined role+Playwright replacement, workflow-blocked/busy retirement and
+  restore, failed readiness, document conflict, drain timeout, killed-apply
+  recovery, no-op repeat and cleanup. The mock provider model file is supplied
+  through the disposable copied entrypoint/image before first worker initialization,
+  and dashboard lesson review uses Basic auth without the member bearer token.
+
 ## Stop
 
 Run from the project root:
@@ -605,16 +844,19 @@ Run from the project root:
 .factory/stop.sh
 ```
 
-Stops all managed containers gracefully (`docker stop --time 30`): nginx first, then
-UI, member workers, and finally dedicated engine companions. Engine cache under
+Stops all containers belonging to the identified installation gracefully (`docker
+stop --time 30`): nginx first, then UI, member workers (including staged/rollback
+containers), and finally dedicated engine companions. Engine cache under
 `members/<route>/docker-engine/` is retained. It only stops containers; it never
 removes containers, images, volumes, `factory-net`, route networks, state under
-`.factory/` (members, nginx config, `ui-data`, `members-map.yaml`),
+`.factory/` (members, nginx config, `ui-data`, `members-map.yaml`, `runtime/`),
 inputs/config/source under `.factory/`, or root `AGENTS.md`.
-Unrelated containers are untouched. Idempotent; continues on failures and exits
-non-zero if any stop fails; fails clearly if Docker is unavailable. Re-running
-`.factory/install.sh` after stop starts the existing containers and preserves
-workspace/`/data`.
+Unrelated containers and other installations are untouched. It signals any active
+apply writer, preserves the journal/recovery point and writes
+`runtime/emergency-stop.json`. Idempotent; continues on failures and exits non-zero
+if any stop fails; fails clearly if Docker is unavailable. Plan/apply/recover refuse
+after an emergency stop until an explicit `.factory/install.sh` run starts the
+existing containers again and preserves workspace/`/data`.
 
 ## Delete
 
@@ -624,15 +866,18 @@ Run from the project root to tear down containers and factory runtime state:
 .factory/delete.sh
 ```
 
-Requires Docker reachable; if not, fails non-zero without deleting files. Stops
-managed containers gracefully (nginx first, then UI, member workers, and finally
-dedicated engine companions), then removes every container labeled
-`factory.managed=true` with `docker rm -f -v` (including companions, anonymous
-volumes and inner engine data via the deleted engine directory). If any managed
+Requires Docker reachable and refuses if an unresolved apply journal exists or an
+active writer holds the lock; if not, fails non-zero without deleting files. Stops
+this installation's containers gracefully (nginx first, then UI, member workers, and
+finally dedicated engine companions), then removes owned containers labeled
+`factory.installation=<id>` / `factory.managed=true` with `docker rm -f -v`
+(including companions, staged/rollback containers, recorded legacy IDs, anonymous
+volumes and inner engine data via the deleted engine directory). If any owned
 container cannot be removed, aborts before deleting data and exits non-zero. Removes
-owned route networks labeled `factory.managed=true`/`factory.role=docker-network` and
-`factory-net` when present (fails if in use by unrelated containers; never removes
-unrelated containers/networks). Deletes only the runtime state inside `.factory/`:
+owned route networks labeled `factory.managed=true`/`factory.role=docker-network`
+(for this installation when identified) and `factory-net` when present (fails if in
+use by unrelated containers; never removes unrelated containers/networks). Deletes
+only the runtime state inside `.factory/`:
 
 - `.factory/members/` (member workspaces, SQLite/Pi sessions, per-container
   document copies under `/data/docs` and `/data/pi-agent/AGENTS.md`, keys, Playwright
@@ -641,6 +886,8 @@ unrelated containers/networks). Deletes only the runtime state inside `.factory/
 - `.factory/nginx/` (generated config)
 - `.factory/ui-data/` (UI snapshot)
 - `.factory/members-map.yaml`
+- `.factory/workflows/` (and legacy `.factory/applied-workflow.yaml` if present)
+- `.factory/runtime/` (installation id, applied state, journal/lock/emergency marker)
 
 Preserves factory source/docs/config/inputs under `.factory/` (`.env`,
 `global_config.yaml`, `PROJECT.md`, `flow.yaml`, instruction/role files,
@@ -648,7 +895,8 @@ Preserves factory source/docs/config/inputs under `.factory/` (`.env`,
 container images (`team-member:local`, `team-member:debian-full`, custom
 `team-member:custom-*`, `factory-ui:local`, `nginx:1.27-alpine`,
 `docker:27.5.1-dind`), and all unrelated Docker resources. Never runs
-`docker system prune`. Non-interactive and idempotent; exits 0 when already clean.
+`docker system prune`. Non-interactive; once runtime/installation-id has been removed,
+a repeated delete fails closed because it can no longer verify installation identity.
 Re-running `.factory/install.sh` afterwards creates fresh runtime state and
 containers.
 
@@ -668,8 +916,15 @@ npm ci && npm test && npm run build
 # route scoping, malformed IDs, timeouts, log limits/redaction, poller live/stale
 # state and fixture rendering of the Members view (loading/empty/error included).
 
-# Installer unit tests (config, images, Docker-access fixtures, no privileged runs)
+# Shell syntax checks
+for script in install.sh team.sh stop.sh delete.sh docker/team-member/docker-entrypoint.sh; do bash -n "$script" || exit 1; done
+
+# Installer + Phase 16 planner/apply/fixture tests (no Docker daemon/privileged runs)
 node --test tools/install/*.test.mjs
+
+# Guarded disposable end-to-end harness (only with a disposable copy and a genuinely
+# separate Docker environment; refuses default/shared daemons and live credentials)
+DOCKER_HOST=unix:///tmp/disposable.sock FACTORY_SMOKE_DISPOSABLE=1 node tools/install/smoke-phase16.mjs --check
 
 # Local image builds (enabled Docker client layer only where needed)
 docker build -t team-member:local docker/team-member

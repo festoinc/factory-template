@@ -12,14 +12,17 @@ import {
   type AppConfig,
   type Logger,
 } from "./config.js";
-import { TaskStore, TASK_STATUSES, TERMINAL_STATUSES, type TaskRecord, type TaskStatus } from "./db.js";
 import {
-  MAX_DOCUMENT_BYTES,
-  getDocumentSpec,
-  readDocumentContent,
-  renderEffectiveAgentsMd,
-  writeDocumentAtomic,
-} from "./documents.js";
+  TaskStore,
+  TASK_STATUSES,
+  TERMINAL_STATUSES,
+  LifecycleError,
+  type TaskRecord,
+  type TaskStatus,
+} from "./db.js";
+import { getDocumentSpec } from "./documents.js";
+import { readEffectiveDocument, writeEffectiveDocument } from "./document-service.js";
+import { publicLifecycleSnapshot, startLifecycleControl } from "./lifecycle.js";
 import { PiRunner, type Runner } from "./pi-runner.js";
 import { Worker } from "./worker.js";
 import type { DockerLifecycle } from "./docker-lifecycle.js";
@@ -95,6 +98,27 @@ function safeTokenEqual(provided: string, expected: string): boolean {
     return false;
   }
   return timingSafeEqual(a, b);
+}
+
+function requireWritableLifecycle(db: TaskStore): void {
+  const snapshot = db.getLifecycle();
+  if (snapshot.state === "ready") return;
+  throw new LifecycleError(
+    snapshot.state === "draining"
+      ? "member is draining; retry role update later"
+      : "member is not accepting external role changes",
+    {
+      status: 409,
+      code:
+        snapshot.state === "draining"
+          ? "member_draining"
+          : snapshot.state === "held"
+            ? "member_held"
+            : "member_retired",
+      retryAfter: 5,
+      state: snapshot.state,
+    },
+  );
 }
 
 type BodyResult =
@@ -207,7 +231,19 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
 
   let runner: Runner;
   let worker: Worker;
+  let lifecycleControl: { socketPath: string; close(): Promise<void> } | null = null;
   try {
+    if (config.startHeldOperation) {
+      try {
+        const transitioned = db.initializeStartupHeld(config.startHeldOperation);
+        if (transitioned) {
+          logger.info("Member started in held lifecycle state for staged publication");
+        }
+      } catch (error) {
+        logger.error(`Unable to initialize held lifecycle state: ${errorMessage(error)}`);
+        throw error;
+      }
+    }
     lessons.retryUnpublished((id) => logger.warn(`Could not publish approved lesson ${id}`));
     const recovered = db.recoverInterruptedTasks("interrupted by server restart");
     if (recovered > 0) {
@@ -231,6 +267,27 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
         ...(options.dockerLifecycle ? { dockerLifecycle: options.dockerLifecycle } : {}),
       });
   } catch (error) {
+    if (ownsDb) db.close();
+    throw error;
+  }
+
+  try {
+    lifecycleControl = await startLifecycleControl({
+      db,
+      config,
+      lessons,
+      worker,
+      runner,
+      logger,
+    });
+  } catch (error) {
+    if (ownsRunner) {
+      try {
+        await runner.dispose();
+      } catch {
+        // Ignore cleanup failures.
+      }
+    }
     if (ownsDb) db.close();
     throw error;
   }
@@ -314,7 +371,18 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           if (result === "missing") sendJson(res, 404, { error: "unknown lesson" });
           else if (result === "conflict") sendJson(res, 409, { error: "lesson already reviewed" });
           else sendJson(res, 200, result);
-        } catch {
+        } catch (error) {
+          const info = error as { status?: number; code?: string; retryAfter?: number; state?: string };
+          if (typeof info.status === "number" && info.status >= 400 && info.status < 500) {
+            if (typeof info.retryAfter === "number") res.setHeader("Retry-After", String(info.retryAfter));
+            sendJson(res, info.status, {
+              error: error instanceof Error ? error.message : "review blocked",
+              ...(info.code ? { code: info.code } : {}),
+              ...(typeof info.retryAfter === "number" ? { retry_after: info.retryAfter } : {}),
+              ...(info.state ? { state: info.state } : {}),
+            });
+            return;
+          }
           logger.warn(`Unable to save or publish review for ${review[1]}`);
           sendJson(res, 500, { error: "review or publication failed" });
         }
@@ -350,9 +418,23 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
             idempotencyKey = record.idempotency_key;
           }
 
-          const { task, created } = db.createTask(record.message, idempotencyKey);
-          if (created) worker.notify();
-          sendJson(res, created ? 201 : 200, task);
+          try {
+            const { task, created } = db.createTask(record.message, idempotencyKey);
+            if (created) worker.notify();
+            sendJson(res, created ? 201 : 200, task);
+          } catch (error) {
+            if (error instanceof LifecycleError) {
+              if (error.retryAfter !== null) res.setHeader("Retry-After", String(error.retryAfter));
+              sendJson(res, error.status, {
+                error: error.message,
+                code: error.code,
+                ...(error.retryAfter !== null ? { retry_after: error.retryAfter } : {}),
+                ...(error.state !== null ? { state: error.state } : {}),
+              });
+              return;
+            }
+            throw error;
+          }
           return;
         }
         if (method === "GET") {
@@ -386,6 +468,15 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
         return;
       }
 
+      if (pathname === "/api/v1/lifecycle") {
+        if (method !== "GET") {
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        sendJson(res, 200, publicLifecycleSnapshot(db.getLifecycle()));
+        return;
+      }
+
       if (pathname === "/api/v1/status") {
         if (method !== "GET") {
           sendJson(res, 405, { error: "method not allowed" });
@@ -393,6 +484,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
         }
         const counts = db.countByStatus();
         const runningTask = db.getRunningTask();
+        const lifecycleSnapshot = db.getLifecycle();
+        const readonly =
+          url.searchParams.get("readonly") === "1" || url.searchParams.get("safe") === "1";
         let modelReady = false;
         try {
           modelReady = await runner.isModelReady();
@@ -400,10 +494,12 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           modelReady = false;
         }
         let sessionId: string | null = null;
-        try {
-          sessionId = await runner.getSessionId();
-        } catch (error) {
-          logger.warn(`Unable to resolve Pi session id: ${errorMessage(error)}`);
+        if (!readonly) {
+          try {
+            sessionId = await runner.getSessionId();
+          } catch (error) {
+            logger.warn(`Unable to resolve Pi session id: ${errorMessage(error)}`);
+          }
         }
         const playwrightReady =
           config.playwright &&
@@ -422,6 +518,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           queued: counts.queued,
           running: counts.running,
           session_id: sessionId,
+          admission_state: lifecycleSnapshot.state,
+          lifecycle_protocol: lifecycleSnapshot.protocol,
+          lifecycle_revision: lifecycleSnapshot.revision,
           workspace: config.workspace,
           uptime: Math.floor((Date.now() - startedAt) / 1000),
         });
@@ -516,12 +615,11 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           return;
         }
         if (method === "GET") {
-          const content = readDocumentContent(spec.filePath);
-          if (content === null) {
-            sendJson(res, 404, { error: "not found" });
-            return;
+          const result = readEffectiveDocument(config, kind as string);
+          if (result.headers) {
+            for (const [key, value] of Object.entries(result.headers)) res.setHeader(key, value);
           }
-          sendJson(res, 200, { file: spec.kind, filename: spec.filename, content });
+          sendJson(res, result.status, result.body);
           return;
         }
 
@@ -540,41 +638,21 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           sendJson(res, 400, { error: "content is required and must be a string" });
           return;
         }
-        const submitted = record.content;
-        if (submitted.includes("\u0000")) {
-          sendJson(res, 400, { error: "content must not contain NUL bytes" });
-          return;
+        const ifMatchHeader = req.headers["if-match"];
+        const ifMatch =
+          typeof ifMatchHeader === "string"
+            ? ifMatchHeader
+            : Array.isArray(ifMatchHeader)
+              ? ifMatchHeader[0]
+              : null;
+        const result = await writeEffectiveDocument(config, lessons, kind as string, record, {
+          ifMatch,
+          checkWriteAllowed: spec.isAgents ? () => requireWritableLifecycle(db) : undefined,
+        });
+        if (result.headers) {
+          for (const [key, headerValue] of Object.entries(result.headers)) res.setHeader(key, headerValue);
         }
-        if (Buffer.from(submitted, "utf8").toString("utf8") !== submitted) {
-          sendJson(res, 400, { error: "content must be valid UTF-8 text" });
-          return;
-        }
-        if (Buffer.byteLength(submitted, "utf8") > MAX_DOCUMENT_BYTES) {
-          sendJson(res, 413, { error: "content exceeds 256 KiB limit" });
-          return;
-        }
-
-        let stored: string;
-        if (spec.isAgents) {
-          const rendered = renderEffectiveAgentsMd(submitted, lessons.criticalRules());
-          if (!rendered.ok) {
-            sendJson(res, 400, { error: rendered.error });
-            return;
-          }
-          if (Buffer.byteLength(rendered.content) > MAX_DOCUMENT_BYTES) {
-            sendJson(res, 413, { error: "effective instructions exceed 256 KiB limit" });
-            return;
-          }
-          stored = rendered.content;
-        } else {
-          if (submitted.trim() === "") {
-            sendJson(res, 400, { error: "content must not be empty or whitespace-only" });
-            return;
-          }
-          stored = submitted;
-        }
-        writeDocumentAtomic(spec.filePath, stored);
-        sendJson(res, 200, { file: spec.kind, filename: spec.filename, content: stored });
+        sendJson(res, result.status, result.body);
         return;
       }
 
@@ -677,6 +755,14 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
       server.listen(requestedPort, host);
     });
   } catch (error) {
+    if (lifecycleControl) {
+      try {
+        await lifecycleControl.close();
+      } catch {
+        // Ignore cleanup failures.
+      }
+      lifecycleControl = null;
+    }
     if (ownsRunner) {
       try {
         await runner.dispose();
@@ -711,6 +797,14 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
         await worker.shutdown();
       } catch (error) {
         logger.warn(`Worker shutdown error: ${errorMessage(error)}`);
+      }
+      if (lifecycleControl) {
+        try {
+          await lifecycleControl.close();
+        } catch (error) {
+          logger.warn(`Lifecycle control shutdown error: ${errorMessage(error)}`);
+        }
+        lifecycleControl = null;
       }
       server.closeAllConnections?.();
       await Promise.race([serverClosed, sleep(2000)]);

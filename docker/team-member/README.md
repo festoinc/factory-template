@@ -106,7 +106,7 @@ Notes:
 
 - Missing or invalid model configuration does not prevent startup: `/health` works, `GET /api/v1/status` reports `model_ready: false`, and submitted tasks fail with a clear `task.error`.
 - `GIT_ACCESS=0` skips key/known_hosts setup and clone, and creates a `git` shim under `/opt/no-git` prepended to `PATH` (plus a `/usr/local/bin/git` symlink so later `docker exec` commands also fail). The image cannot hide a `.git` directory or credentials mounted into `/workspace`.
-- `GIT_ACCESS=1` installs the SSH key (if provided), prepares `/data/ssh/known_hosts` for `github.com`, `gitlab.com`, and `bitbucket.org` via `ssh-keyscan` (best effort), sets `GIT_SSH_COMMAND` with `IdentitiesOnly=yes` / `UserKnownHostsFile` / `StrictHostKeyChecking=accept-new`, adds `safe.directory` for the workspace, sets default commit identity if absent, and clones `GIT_REPO` into an empty workspace. A populated workspace is never overwritten.
+- `GIT_ACCESS=1` installs the SSH key (if provided), prepares `/data/ssh/known_hosts` for `github.com`, `gitlab.com`, and `bitbucket.org` via `ssh-keyscan` (best effort), sets `GIT_SSH_COMMAND` with `IdentitiesOnly=yes` / `UserKnownHostsFile` / `StrictHostKeyChecking=accept-new`, adds `safe.directory` for the workspace, sets default commit identity if absent, and clones `GIT_REPO` into an empty workspace. A populated workspace is never overwritten. Factory-managed SSH keys are tracked by a digest marker under `/data/ssh/`; removing `GIT_SSH_KEY`/`GIT_SSH_KEY_FILE` or disabling `GIT_ACCESS` archives the stale factory-managed key under `/data/ssh/factory-key-archive/` instead of silently reusing it, while user-modified key files are preserved untouched and never used automatically without configuration.
 - `PLAYWRIGHT=1` exports `PLAYWRIGHT_BROWSERS_PATH=$DATA_DIR/playwright` and, if `.ready` is absent, installs Chromium with `--with-deps` when this image has not yet installed the libraries; on success it writes `.ready` and a container-local `/etc/team-member/playwright-deps.ready` marker. If the cache already exists but the current image lacks the library marker (for example after a profile change), the entrypoint runs `playwright install-deps chromium` once. `PLAYWRIGHT=0` skips all Chromium library/browser installation. On failure it logs the error and the server continues with `playwright_ready: false`. Subsequent starts with the same container image and `/data` reuse the cache and libraries.
 - Persistent state is kept under `/data`; workspace files live under `/workspace`. Per-container document copies live at `/data/docs/project.md`, `/data/docs/how_to_work_with_tasks.md`, and `/data/pi-agent/AGENTS.md`.
 - `DOCKER_ACCESS=isolated` is an access grant only; it never mounts or exposes the host Docker socket. The installer starts a dedicated privileged Docker-in-Docker companion per route and shares only a per-route Unix socket with the member (`DOCKER_HOST=unix:///run/factory-docker/docker.sock`), with outer/member limits from `resources` and `docker_resources` (`--cpus`/`--memory`) and route-specific daemon labels (`factory.managed=true`, `factory.role=docker`, `factory.route=<route>`, reported by inner `docker info --format '{{json .Labels}}'` as a string array). The same member workspace is mounted at `/workspace` in both containers. The member prompt explains the dedicated engine, workspace-relative Compose bind mounts, `http://docker:3000` reachability for a project publishing port 3000 inside the engine, and keeping project-specific environment values out of Compose interpolation/build arguments. A dedicated engine separates project resources but cannot safely contain hostile workloads; use it only for trusted local projects.
@@ -200,19 +200,20 @@ Auth: `Authorization: Bearer <API_TOKEN>` on every `/api/v1/*` request.
 | `GET` | `/api/v1/tasks/:id` | Task record from DB, or `404`. |
 | `GET` | `/api/v1/tasks/:id/wait?timeout=30` | Long-poll up to `60s` (default `30`, seconds; values clamped to `60`; negative/invalid → `400`) until the task is terminal or timeout. Always `200` with the current task record from DB for an existing task; `404` if unknown. Clients loop while status is `queued`/`running`. |
 | `POST` | `/api/v1/tasks/:id/cancel` | Requests cancellation and returns the task record (`404` if unknown). A queued task becomes `cancelled`; a running task aborts the active Pi run and becomes `cancelled`; terminal tasks are returned unchanged. |
-| `GET` | `/api/v1/status` | Member status (no secrets): `model_ready`, `provider`, `model`, `git_access`, `playwright_enabled`, `playwright_ready`, `busy`, `current_task_id`, `queue_counts` (`queued/running/done/failed/cancelled/interrupted`), top-level `queued`/`running` counts, `session_id` (latest/current Pi session id), `workspace`, `uptime` (seconds). |
+| `GET` | `/api/v1/status` | Member status (no secrets): `model_ready`, `provider`, `model`, `git_access`, `playwright_enabled`, `playwright_ready`, `busy`, `current_task_id`, `queue_counts` (`queued/running/done/failed/cancelled/interrupted`), top-level `queued`/`running` counts, `admission_state`, `lifecycle_protocol`, `lifecycle_revision`, `session_id` (latest/current Pi session id), `workspace`, `uptime` (seconds). `?readonly=1`/`?safe=1` skips Pi session creation for side-effect-free inspection. |
+| `GET` | `/api/v1/lifecycle` | Side-effect-free admission inspection: `protocol`, `state` (`ready/draining/held/retired`), `queued`, `running`, `current_task_id`, `revision`. No Pi session is created. |
 | `GET` | `/api/v1/environment` | Read-only dedicated-engine summary: `state` (`disabled/starting/ready/unavailable/stale`), `docker_access`, `running_containers`, `containers_total`, aggregate `memory_usage_bytes`, aggregate `cpu_usage_cores`, `stale`, timestamps and optional safe error text. Disabled members return immediately without Docker commands. |
 | `GET` | `/api/v1/containers` | Read-only container summaries from this member's dedicated engine only: `id`, `name`, `state`, `status` (at most 100 displayed, no raw inspect/env). Disabled returns an empty disabled state. |
 | `GET` | `/api/v1/containers/:id/logs?tail=100` | Bounded redacted log tail for a validated container ID (12-64 lowercase hex) belonging to this member's engine. `tail` is 1-500 (default 100), output is capped at 64 KiB, secrets are redacted, control/NUL characters removed; logs are untrusted text (project data may be sensitive). Malformed IDs/tails → `400`, unknown/other-route container → `404`, disabled → `503`. |
 | `POST` | `/api/v1/session/reset` | Creates and stores a fresh Pi session id (old session files kept under `/data`); returns `200 {"session_id":"..."}`. Returns `409` while a task is running. Tasks always run in fresh sessions regardless. |
 | `GET` | `/api/v1/lessons` | Lists this member’s pending, approved and rejected candidates, newest first. |
 | `POST` | `/api/v1/lessons/:id/review` | Requires `X-Lesson-Review-Key` from the UI backend as well as bearer auth. Accepts `status` (approved or rejected) and `severity` (normal, important or critical). |
-| `GET` | `/api/v1/files/agents-md` | Returns effective `AGENTS.md` (`{file,filename,content}`) or `404 {"error":"not found"}`. |
-| `PUT` | `/api/v1/files/agents-md` | Body `{"content":"..."}`. Strips existing canonical pointer lines and appends the exact pointer block once (blank line separation, trailing newline); idempotent; rejects pointer-only/empty content with `400`; returns effective content. |
+| `GET` | `/api/v1/files/agents-md` | Returns effective `AGENTS.md` (`{file,filename,content,revision}`), `ETag: "<revision>"`, or `404 {"error":"not found"}`. |
+| `PUT` | `/api/v1/files/agents-md` | Body `{"content":"..."}`. Canonically normalizes line endings, removes only the recognized pointer lines and valid managed lesson block, regenerates critical lessons exactly once and appends each pointer once; idempotent; rejects malformed markers, invalid UTF-8, NUL, pointer-only/empty roles and effective documents over 256 KiB. Supports `If-Match` against the current `revision`; stale writes return `412` without overwriting later edits. |
 | `GET` | `/api/v1/files/project-md` | Returns per-container `/data/docs/project.md` or `404`. |
-| `PUT` | `/api/v1/files/project-md` | Writes non-empty UTF-8 content verbatim atomically to `/data/docs/project.md` and returns it. |
+| `PUT` | `/api/v1/files/project-md` | Writes non-empty UTF-8 content verbatim atomically to `/data/docs/project.md` and returns it. Supports `If-Match` conditional writes (`412` on stale revision). |
 | `GET` | `/api/v1/files/tasks-guide` | Returns per-container `/data/docs/how_to_work_with_tasks.md` or `404`. |
-| `PUT` | `/api/v1/files/tasks-guide` | Writes non-empty UTF-8 content verbatim atomically to `/data/docs/how_to_work_with_tasks.md` and returns it. |
+| `PUT` | `/api/v1/files/tasks-guide` | Writes non-empty UTF-8 content verbatim atomically to `/data/docs/how_to_work_with_tasks.md` and returns it. Supports `If-Match` conditional writes (`412` on stale revision). |
 
 See [Lesson review](../../TECH_DETAILS.md#lesson-review) for publication paths and retry behavior.
 The server rebuilds the critical lessons block from approved database records on role updates.
@@ -220,6 +221,46 @@ The server rebuilds the critical lessons block from approved database records on
 Environment/container/log notes: these read-only routes use the same bearer auth/503 behavior and never expose raw inspect output, environment variables, Dockerfile contents, host paths or the Docker socket. They only run asynchronous timeout-bounded read-only Docker commands (`info`, `ps`, `stats --no-stream`, `logs --tail`) after verifying the dedicated engine's route-specific labels on `DOCKER_HOST`; no shell, arbitrary Docker command, container start/stop/exec or prune is possible through them. Successful environment summaries are cached for `DOCKER_ENVIRONMENT_REFRESH_MS`; after a failed refresh a previous successful result is returned with `state: stale`. Aggregate workload memory/CPU covers running containers in that member's engine; configured limits live in the installer snapshot, not the member.
 
 Document API notes: all `/api/v1/files/:kind` routes use the same bearer auth/503 behavior; only `GET`/`PUT` are allowed (`405` otherwise); unknown kind returns `404`; `PUT` body must be a JSON object with string `content`, valid UTF-8 without NUL bytes, non-empty/non-whitespace-only (for `agents-md` checked after stripping canonical pointer lines), and at most 256 KiB (`413`); writes use temp file + rename mode `0644`; errors are JSON `{"error":"..."}`; content and tokens are never logged. Document API paths map through nginx from `/v1/<route>/files/...` to `/api/v1/files/...`.
+
+## Lifecycle and admission (Phase 16)
+
+- SQLite metadata persists the admission state (`ready`, `draining`, `held`, `retired`)
+  and the lifecycle operation ID/revision across restarts.
+- `ready`: tasks are accepted normally. `draining`: new task submissions return
+  `503` with `{"code":"member_draining"}` and `Retry-After`; queued and running work
+  continues with the original role until both counts reach zero. `held`: the member
+  rejects new work and claims nothing until the host operation publishes it
+  (`resume` to `ready`) or rolls it back. `retired`: an inactive identity whose route
+  is gone; history and `/data` are retained for an explicit `--restore`.
+- Admission is checked in the same SQLite transaction as the final task insert, after
+  the request body is read. An existing `idempotency_key` still returns the original
+  task even while draining. Status reads, waits, cancellation and read-only lesson
+  views remain available. External role writes (`PUT .../files/agents-md`) and
+  critical lesson publication return a retryable `409` conflict
+  (`member_draining`/`member_held`) from the start of draining; the gate is checked
+  at write time.
+- Lifecycle mutations are private to the host CLI through a local Unix socket inside
+  the member (`/run/factory-lifecycle.sock`, mode `0600`, configurable with
+  `FACTORY_LIFECYCLE_SOCKET`) reached by a fixed `docker exec -i <container> node
+  /app/dist/control.js` helper. The ordinary `MEMBER_API_TOKEN` alone cannot begin
+  drain, hold, resume or retire. The same local document service is used for
+  conditional writes to held/unpublished candidates.
+- A staged candidate starts held via `FACTORY_START_HELD_OPERATION=<operation-id>`
+  before listening/starting its worker; the initialization is one-time so normal
+  later restarts keep their persisted state. A held worker never claims queued tasks.
+- Lifecycle controls: `status`, `begin-drain`, `hold`, `resume`, `retire`, `claim`,
+  `probe`, `get-document` and `put-document`, all scoped to one operation ID.
+  Another operation cannot clear or take over a hold. `retire` finalizes a held
+  identity as retired (no pending operation) before container removal; `claim`
+  enters the held state for a restore.
+
+The `lifecycle` test suite (`node --test test/lifecycle.test.mjs`, run by `npm test`)
+covers side-effect-free inspection, request bodies crossing the drain boundary,
+idempotency during drain, queued work finishing while draining, held-restart
+behavior, two operation IDs, conditional document write races, malformed/oversized
+roles, managed critical lessons exactly once, live-only edits surviving restart,
+external write/publication gates, and shared canonical role fixtures with the
+installer.
 
 Example:
 
@@ -244,6 +285,6 @@ npm run build
 npm test
 ```
 
-`test/smoke.mjs` is an HTTP-level and unit smoke suite with no real model calls. Most lifecycle tests use an injected fake Pi runner; integration tests run the real `PiRunner`/SDK loop against a local mock OpenAI-compatible HTTP endpoint (via `models.json`) to verify `report_result`, staged-instruction prompt injection, model workspace-`AGENTS.md` exclusion, fresh per-task sessions with no cross-task conversation history, session id persistence across restart, and automatic instruction reload after `PUT .../agents-md` without session reset/restart. The suite also covers config validation, SQLite migrations/queries/recovery, auth (unset token, missing/wrong token), request validation, task lifecycle (queued → running → done/failed/cancelled/interrupted), idempotency, DB-as-source-of-truth verification, wait timeout, queued/running cancellation, session reset and meta persistence, restart resume/interruption behavior, missing/invalid model handling, secret redaction, and the document API (auth/methods/validation/limits/pointer idempotency/missing docs/per-container isolation/no content or token leakage).
+`test/smoke.mjs` and `test/lifecycle.test.mjs` are HTTP-level and unit suites with no real model calls. Most lifecycle tests use an injected fake Pi runner; integration tests run the real `PiRunner`/SDK loop against a local mock OpenAI-compatible HTTP endpoint (via `models.json`) to verify `report_result`, staged-instruction prompt injection, model workspace-`AGENTS.md` exclusion, fresh per-task sessions with no cross-task conversation history, session id persistence across restart, and automatic instruction reload after `PUT .../agents-md` without session reset/restart. The suite also covers config validation, SQLite migrations/queries/recovery, auth (unset token, missing/wrong token), request validation, task lifecycle (queued → running → done/failed/cancelled/interrupted), idempotency, DB-as-source-of-truth verification, wait timeout, queued/running cancellation, session reset and meta persistence, restart resume/interruption behavior, missing/invalid model handling, secret redaction, and the document API (auth/methods/validation/limits/pointer idempotency/missing docs/per-container isolation/no content or token leakage).
 
 A real-provider end-to-end task requires valid provider credentials and is intentionally not part of the default smoke suite. Unit fixtures also cover task shell sanitization/Compose names, daemon identity/socket checks, cleanup ordering and failures, cancellation/shutdown/startup-recovery outcomes, disabled mode, and the read-only environment/container/log APIs (disabled/unreachable/wrong-route/malformed IDs, timeouts, log bounds/redaction, stale fallback and health/docs/tasks/lessons availability during Docker failures); see `tools/install/docker-smoke.mjs` (opt-in, privileged) for the disposable Docker lifecycle smoke test.

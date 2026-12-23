@@ -53,6 +53,8 @@ export interface UiConfig {
   snapshot?: {
     schemaVersion: number;
     hash: string | null;
+    generation?: string;
+    revision?: string;
   };
 }
 
@@ -145,6 +147,7 @@ export interface MemberStatus {
   health_ok?: boolean;
   status_ok?: boolean;
   busy: boolean | null;
+  admission_state?: string | null;
   current_task_id: string | null;
   current_task: CurrentTask | null;
   queue_counts: QueueCounts | null;

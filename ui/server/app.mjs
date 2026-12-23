@@ -301,6 +301,7 @@ function sendMemberApiFailure(res, upstream, headOnly, logger, route, kind) {
 export function createRequestHandler({
   snapshot,
   poller,
+  runtime = null,
   distDir,
   uiUser,
   uiPass,
@@ -321,8 +322,21 @@ export function createRequestHandler({
   const resolvedMemberApiToken =
     typeof memberApiToken === 'string' && memberApiToken.length > 0 ? memberApiToken : token;
 
+  const activeRuntime = runtime || { snapshot, poller };
+
   return async function handleRequest(req, res) {
     try {
+      if (typeof activeRuntime.reload === 'function') {
+        try {
+          await activeRuntime.reload();
+        } catch (error) {
+          if (typeof logger.warn === 'function') {
+            logger.warn(`[factory-ui] snapshot refresh check failed: ${error.message}`);
+          }
+        }
+      }
+      const snapshot = activeRuntime.snapshot;
+      const poller = activeRuntime.poller;
       setSecurityHeaders(res);
       const method = (req.method || 'GET').toUpperCase();
       let url;
@@ -596,6 +610,7 @@ export function createRequestHandler({
 export function createUiServer({
   snapshot,
   poller,
+  runtime = null,
   distDir,
   uiUser,
   uiPass,
@@ -612,6 +627,7 @@ export function createUiServer({
   const handler = createRequestHandler({
     snapshot,
     poller,
+    runtime,
     distDir,
     uiUser,
     uiPass,

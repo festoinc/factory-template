@@ -4,11 +4,12 @@ import path from 'node:path';
 import YAML from 'yaml';
 
 import { writeFileAtomic } from './atomic.mjs';
+import { renderEffectiveAgentsMd } from './role.mjs';
 import { ConfigError } from './errors.mjs';
 import { setSecrets } from './redact.mjs';
 
 const ROUTE_RE = /^[a-z0-9][a-z0-9-]*$/;
-const RESERVED_ROUTES = new Set(['nginx']);
+const RESERVED_ROUTES = new Set(['nginx', 'ui']);
 const TOP_LEVEL_KEYS = new Set(['provider', 'members']);
 const MEMBER_KEYS = new Set([
   'model',
@@ -639,7 +640,21 @@ function resolveRelativeFile(repoRoot, rawPath, label) {
   if (path.isAbsolute(rawPath)) {
     throw new ConfigError(`${label} must be a path relative to the repo root: ${rawPath}`);
   }
+  if (rawPath.includes('\0')) {
+    throw new ConfigError(`${label} contains a NUL byte`);
+  }
   const absPath = path.resolve(repoRoot, rawPath);
+  let realRoot;
+  let realAbs;
+  try {
+    realRoot = fs.realpathSync(repoRoot);
+    realAbs = fs.realpathSync(absPath);
+  } catch (err) {
+    throw new ConfigError(`${label} cannot be resolved: ${absPath} (${err.code || err.message})`);
+  }
+  if (realAbs !== path.join(realRoot, path.relative(repoRoot, absPath)) && !isPathInside(realRoot, realAbs)) {
+    throw new ConfigError(`${label} escapes the factory home: ${rawPath}`);
+  }
   return absPath;
 }
 
@@ -727,7 +742,7 @@ export function loadAndValidateInputs(repoRoot) {
     }
     if (RESERVED_ROUTES.has(route)) {
       throw new ConfigError(
-        `global_config.yaml: route name "${route}" is reserved (collides with factory-nginx)`,
+        `global_config.yaml: route name "${route}" is reserved (collides with factory-${route})`,
       );
     }
     const spec = raw.members[route];
@@ -785,6 +800,31 @@ export function loadAndValidateInputs(repoRoot) {
       `${prefix}.instruction_file`,
     );
     const instruction = fileDigest(instructionAbs, `${prefix}.instruction_file`);
+    if (instruction.size > 256 * 1024) {
+      throw new ConfigError(
+        `global_config.yaml: ${prefix}.instruction_file exceeds the 256 KiB role size limit`,
+      );
+    }
+    let instructionText;
+    try {
+      instructionText = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(instructionAbs));
+    } catch {
+      throw new ConfigError(
+        `global_config.yaml: ${prefix}.instruction_file must be valid UTF-8 text`,
+      );
+    }
+    if (instructionText.includes('\u0000')) {
+      throw new ConfigError(`global_config.yaml: ${prefix}.instruction_file must not contain NUL bytes`);
+    }
+    if (instructionText.trim().length === 0) {
+      throw new ConfigError(`global_config.yaml: ${prefix}.instruction_file must not be empty`);
+    }
+    const renderedRole = renderEffectiveAgentsMd(instructionText, [], false);
+    if (!renderedRole.ok) {
+      throw new ConfigError(
+        `global_config.yaml: ${prefix}.instruction_file is invalid: ${renderedRole.error}`,
+      );
+    }
 
     const playwright = optionalBoolean(spec.playwright, `${prefix}.playwright`, false);
     const gitAccess = optionalBoolean(spec.git_access, `${prefix}.git_access`, false);
@@ -961,18 +1001,48 @@ export function loadAndValidateInputs(repoRoot) {
 
 // Keep the master key outside every member mount. Each member receives only
 // the digest of its route-specific UI credential.
-export function configureReview(inputs) {
-  const file = path.join(inputs.repoRoot, 'members', '.lesson-review-key');
-  if (!fs.existsSync(file)) writeFileAtomic(file, crypto.randomBytes(32).toString('hex'), 0o600);
+export function readReviewKey(repoRoot) {
+  const file = path.join(repoRoot, 'members', '.lesson-review-key');
+  if (!fs.existsSync(file)) return null;
+  let stat;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    throw new ConfigError('Unable to inspect lesson review key');
+  }
+  if (!stat.isFile()) throw new ConfigError('Invalid lesson review key');
   const reviewKey = fs.readFileSync(file, 'utf8').trim();
   if (!/^[a-f0-9]{64}$/.test(reviewKey)) throw new ConfigError('Invalid lesson review key');
-  inputs.secrets.push(reviewKey);
+  return reviewKey;
+}
+
+export function applyReviewCredentials(inputs, reviewKey) {
+  if (typeof reviewKey !== 'string' || !/^[a-f0-9]{64}$/.test(reviewKey)) {
+    throw new ConfigError('Invalid lesson review key');
+  }
+  if (!inputs.secrets.includes(reviewKey)) inputs.secrets.push(reviewKey);
   setSecrets(inputs.secrets);
   for (const member of inputs.members) {
     const credential = crypto.createHmac('sha256', reviewKey).update(member.route).digest('hex');
     member.env.LESSON_REVIEW_HASH = crypto.createHash('sha256').update(credential).digest('hex');
   }
+  inputs.reviewKey = reviewKey;
+  inputs.reviewKeySha256 = sha256(reviewKey);
   return reviewKey;
+}
+
+export function deriveReviewCredentials(inputs) {
+  const reviewKey = readReviewKey(inputs.repoRoot);
+  if (reviewKey === null) return null;
+  applyReviewCredentials(inputs, reviewKey);
+  return reviewKey;
+}
+
+export function configureReview(inputs) {
+  const file = path.join(inputs.repoRoot, 'members', '.lesson-review-key');
+  if (!fs.existsSync(file)) writeFileAtomic(file, crypto.randomBytes(32).toString('hex'), 0o600);
+  const reviewKey = readReviewKey(inputs.repoRoot);
+  return applyReviewCredentials(inputs, reviewKey);
 }
 
 export function computeMemberSpecHash(member, imageId) {
@@ -996,7 +1066,17 @@ export function computeMemberSpecHash(member, imageId) {
     resources: member.resources ?? null,
     dockerNetwork: member.dockerNetwork ?? null,
     env: member.env,
-    mounts: member.mounts,
+    mounts: (member.mounts ?? []).map((mount) => {
+      if (mount && mount.target === '/var/ok.md') {
+        return {
+          type: mount.type,
+          source: mount.source,
+          target: mount.target,
+          mode: mount.mode,
+        };
+      }
+      return mount;
+    }),
   };
   return sha256(stableStringify(payload));
 }

@@ -77,6 +77,7 @@ export default function App() {
     void loadStatus();
     const timer = window.setInterval(() => {
       void loadStatus();
+      void loadConfig();
     }, STATUS_POLL_INTERVAL_MS);
     return () => {
       mounted.current = false;
@@ -130,7 +131,7 @@ export default function App() {
                 Last updated:{' '}
                 <span className="font-medium text-foreground">{formatDateTime(lastUpdated)}</span>
               </div>
-              <div>Status updates every 60s. Refresh reloads documents and lessons.</div>
+              <div>Status and configuration update every 60s. Refresh reloads documents and lessons.</div>
             </div>
             <Button
               type="button"
@@ -192,9 +193,9 @@ export default function App() {
       </main>
 
       <footer className="mx-auto max-w-6xl px-4 pb-8 text-xs text-muted-foreground sm:px-6">
-        Configuration and flow come from the deployment snapshot. Rerun
-        .factory/install.sh to update them. Member documents on the Members page are loaded live
-        from each member container.
+        Configuration and flow come from the published deployment snapshot. Run
+        .factory/team.sh plan and .factory/team.sh apply for routine team changes. Member
+        documents on the Members page are loaded live from each member container.
       </footer>
     </div>
   );

@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { AppConfig } from "./config.js";
 
 export const MAX_DOCUMENT_BYTES = 256 * 1024;
@@ -8,6 +8,8 @@ export const TASKS_GUIDE_POINTER_LINE =
   "Please read how to work with tasks here: /var/how_to_work_with_tasks.md";
 export const PROJECT_POINTER_LINE = "Project details are available in /var/project.md";
 export const AGENTS_POINTER_BLOCK = `${TASKS_GUIDE_POINTER_LINE}\n\n${PROJECT_POINTER_LINE}\n`;
+export const LESSONS_START = "<!-- LESSONS:START -->";
+export const LESSONS_END = "<!-- LESSONS:END -->";
 
 export type DocumentKind = "agents-md" | "project-md" | "tasks-guide";
 
@@ -46,6 +48,11 @@ export function getDocumentSpec(config: AppConfig, kind: string): DocumentSpec |
   }
 }
 
+export function isValidUtf8Text(value: string): boolean {
+  if (typeof value !== "string") return false;
+  return Buffer.from(value, "utf8").toString("utf8") === value;
+}
+
 export function readDocumentContent(filePath: string): string | null {
   try {
     const stat = statSync(filePath);
@@ -58,34 +65,81 @@ export function readDocumentContent(filePath: string): string | null {
   }
 }
 
-const START = "<!-- LESSONS:START -->";
-const END = "<!-- LESSONS:END -->";
+export function documentRevision(content: string | null): string {
+  return createHash("sha256").update(content ?? "", "utf8").digest("hex");
+}
 
-export function renderEffectiveAgentsMd(
+export interface CanonicalRoleResult {
+  ok: true;
+  role: string;
+  changed: boolean;
+}
+
+function splitLines(content: string): string[] {
+  return content.replace(/\r\n?/g, "\n").split("\n");
+}
+
+function stripManagedLessonBlock(content: string): { ok: true; content: string } | { ok: false; error: string } {
+  const starts = content.split(LESSONS_START).length - 1;
+  const ends = content.split(LESSONS_END).length - 1;
+  if (starts === 0 && ends === 0) return { ok: true, content };
+  if (starts !== 1 || ends !== 1) return { ok: false, error: "invalid managed lessons block" };
+  const start = content.indexOf(LESSONS_START);
+  const end = content.indexOf(LESSONS_END);
+  if (start < 0 || end < start) return { ok: false, error: "invalid managed lessons block" };
+  const combined = content.slice(0, start) + content.slice(end + LESSONS_END.length);
+  return { ok: true, content: combined };
+}
+
+export function normalizeRoleText(
   content: string,
-  criticalRules: string[] = [],
+  _criticalRules: string[] = [],
   allowEmptyRole = false,
-): { ok: true; content: string } | { ok: false; error: string } {
-  const pointerLines = new Set([TASKS_GUIDE_POINTER_LINE, PROJECT_POINTER_LINE]);
-  // A GET followed by PUT must preserve the server-owned block exactly once.
-  const start = content.indexOf(START);
-  const end = content.indexOf(END);
-  if (start >= 0 || end >= 0) {
-    if (start < 0 || end < start || start !== content.lastIndexOf(START) || end !== content.lastIndexOf(END)) {
-      return { ok: false, error: "invalid managed lessons block" };
-    }
-    content = content.slice(0, start) + content.slice(end + END.length);
+): { ok: true; role: string } | { ok: false; error: string } {
+  if (typeof content !== "string" || !isValidUtf8Text(content)) {
+    return { ok: false, error: "content must be valid UTF-8 text" };
   }
-  const role = content
-    .split(/\r?\n/)
+  if (content.includes("\u0000")) {
+    return { ok: false, error: "content must not contain NUL bytes" };
+  }
+  const normalized = content.replace(/\r\n?/g, "\n");
+  const stripped = stripManagedLessonBlock(normalized);
+  if (!stripped.ok) return stripped;
+  const pointerLines = new Set([TASKS_GUIDE_POINTER_LINE, PROJECT_POINTER_LINE]);
+  let role = stripped.content
+    .split("\n")
     .filter((line) => !pointerLines.has(line))
     .join("\n")
     .replace(/\n+$/, "");
   if (!allowEmptyRole && role.trim() === "") {
     return { ok: false, error: "content must not be empty or contain only pointer lines" };
   }
-  const block = criticalRules.length ? [START, "## Critical lessons learned", "", ...criticalRules, END].join("\n") : "";
-  return { ok: true, content: [role, block, AGENTS_POINTER_BLOCK].filter(Boolean).join("\n\n") };
+  return { ok: true, role };
+}
+
+export function renderEffectiveAgentsMd(
+  content: string,
+  criticalRules: string[] = [],
+  allowEmptyRole = false,
+): { ok: true; content: string; role: string; revision: string } | { ok: false; error: string } {
+  const normalized = normalizeRoleText(content, criticalRules, allowEmptyRole);
+  if (!normalized.ok) return normalized;
+  const block = criticalRules.length
+    ? [LESSONS_START, "## Critical lessons learned", "", ...criticalRules, LESSONS_END].join("\n")
+    : "";
+  const effective = [normalized.role, block, AGENTS_POINTER_BLOCK].filter(Boolean).join("\n\n");
+  if (!isValidUtf8Text(effective)) {
+    return { ok: false, error: "content must be valid UTF-8 text" };
+  }
+  if (Buffer.byteLength(effective, "utf8") > MAX_DOCUMENT_BYTES) {
+    return { ok: false, error: "effective instructions exceed 256 KiB limit" };
+  }
+  return {
+    ok: true,
+    content: effective,
+    role: normalized.role,
+    revision: documentRevision(effective),
+  };
 }
 
 export function writeDocumentAtomic(filePath: string, content: string): void {
@@ -108,4 +162,3 @@ export function writeDocumentAtomic(filePath: string, content: string): void {
     throw error;
   }
 }
-

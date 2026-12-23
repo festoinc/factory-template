@@ -8,6 +8,7 @@ import {
 export const DEFAULT_POLL_INTERVAL_MS = 60000;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
 const TASK_MESSAGE_PREVIEW_MAX = 200;
+export const LIFECYCLE_STATES = ['ready', 'draining', 'held', 'retired'];
 export const QUEUE_STATUSES = [
   'queued',
   'running',
@@ -168,6 +169,7 @@ export function initialMemberResult(member) {
     queue_counts: null,
     queued: null,
     running: null,
+    admission_state: null,
     flags: {
       model_ready: null,
       git_access: null,
@@ -310,6 +312,10 @@ export async function pollMember(member, options) {
       ? status.current_task_id
       : null;
   const queueCounts = normalizeQueueCounts(status);
+  const admissionState =
+    typeof status.admission_state === 'string' && LIFECYCLE_STATES.includes(status.admission_state)
+      ? status.admission_state
+      : null;
 
   let currentTask = null;
   if (busy && currentTaskId) {
@@ -338,6 +344,7 @@ export async function pollMember(member, options) {
   result.health_ok = true;
   result.status_ok = true;
   result.busy = busy;
+  result.admission_state = admissionState;
   result.current_task_id = currentTaskId;
   result.current_task = currentTask;
   result.queue_counts = queueCounts;

@@ -120,6 +120,20 @@ function busyBadge(busy: boolean | null | undefined) {
   return <Badge variant="muted">Unknown</Badge>;
 }
 
+function lifecycleBadge(state: string | null | undefined) {
+  if (!state || state === 'ready') return null;
+  if (state === 'draining') {
+    return <Badge variant="warning">Draining</Badge>;
+  }
+  if (state === 'held') {
+    return <Badge variant="warning">Held for apply</Badge>;
+  }
+  if (state === 'retired') {
+    return <Badge variant="muted">Retired</Badge>;
+  }
+  return <Badge variant="muted">{state}</Badge>;
+}
+
 function FlagBadge({ label, value }: { label: string; value: boolean | null | undefined }) {
   const variant = value === true ? 'success' : value === false ? 'muted' : 'outline';
   const text = value === true ? 'true' : value === false ? 'false' : 'unknown';
@@ -827,6 +841,7 @@ function MemberCard({
               <Bot className="h-5 w-5 text-primary" aria-hidden="true" />
               <span className="break-all">{member.route}</span>
               {healthBadge(status.health)}
+              {lifecycleBadge(status.admission_state)}
               {busyBadge(status.busy)}
             </CardTitle>
             <p className="break-all font-mono text-xs text-muted-foreground">

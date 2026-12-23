@@ -64,6 +64,14 @@ export class Worker {
     if (wake) wake();
   }
 
+  isIdle(): boolean {
+    return this.current === null;
+  }
+
+  isStopping(): boolean {
+    return this.stopping;
+  }
+
   private waitForWork(ms: number): Promise<void> {
     return new Promise((resolve) => {
       let settled = false;

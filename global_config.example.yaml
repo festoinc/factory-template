@@ -2,6 +2,11 @@
 # moves to .factory/global_config.yaml; relative paths resolve against the factory
 # home (project root before install, .factory/ after install).
 # Unknown/extra keys are rejected so typos fail fast.
+#
+# Routine changes after installation: edit this file, role files or flow.yaml, then
+# run `.factory/team.sh plan` and `.factory/team.sh apply`. Shared changes (provider,
+# credentials, review key, PROJECT.md/task-guide seeds, shared runtime/UI image)
+# require an explicit `.factory/install.sh` run instead.
 
 # Required global Pi provider id, passed to every member as PROVIDER.
 provider: anthropic

@@ -25,6 +25,8 @@ export interface AppConfig {
   agentDir: string;
   sessionDir: string;
   dbPath: string;
+  lifecycleSocket: string;
+  startHeldOperation: string | null;
 }
 
 export interface Logger {
@@ -126,6 +128,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
     agentDir,
     sessionDir: path.join(agentDir, "sessions"),
     dbPath: path.join(dataDir, "state.db"),
+    lifecycleSocket:
+      envValue(env, "FACTORY_LIFECYCLE_SOCKET")?.trim() ||
+      (dataDir === "/data" ? "/run/factory-lifecycle.sock" : path.join(dataDir, ".lifecycle.sock")),
+    startHeldOperation: envValue(env, "FACTORY_START_HELD_OPERATION")?.trim() || null,
   };
 }
 

@@ -193,7 +193,7 @@ function makeUiRootValidator(forbiddenValues = []) {
   };
 }
 
-function makeUiConfigValidator(forbiddenValues = []) {
+function makeUiConfigValidator(forbiddenValues = [], { expectedGeneration = null, expectedRoutes = null } = {}) {
   return (body) => {
     let parsed;
     try {
@@ -206,6 +206,23 @@ function makeUiConfigValidator(forbiddenValues = []) {
     }
     if (!('provider' in parsed) || !Array.isArray(parsed.members)) {
       return 'config response is missing provider or members';
+    }
+    if (expectedGeneration !== null) {
+      const generation = parsed.snapshot && typeof parsed.snapshot.generation === 'string'
+        ? parsed.snapshot.generation
+        : null;
+      if (generation !== expectedGeneration) {
+        return `UI config generation ${generation ?? 'missing'} does not match expected ${expectedGeneration}`;
+      }
+    }
+    if (Array.isArray(expectedRoutes)) {
+      const actual = parsed.members
+        .map((member) => (member && typeof member.route === 'string' ? member.route : ''))
+        .sort();
+      const expected = [...expectedRoutes].sort();
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+        return `UI roster ${actual.join(', ')} does not match expected ${expected.join(', ')}`;
+      }
     }
     for (const value of forbiddenValues) {
       if (typeof value === 'string' && value.length > 0 && body.includes(value)) {
@@ -226,6 +243,8 @@ export async function checkUiHealth({
   forbiddenValues = [],
   uiUser,
   uiPass,
+  expectedGeneration = null,
+  expectedRoutes = null,
 }) {
   const authHeaders = { Authorization: basicAuthHeader(uiUser, uiPass) };
 
@@ -260,7 +279,7 @@ export async function checkUiHealth({
     expectedStatus: 200,
     label: 'GET /api/ui/config through nginx with Basic auth (UI)',
     timeoutMs,
-    validateBody: makeUiConfigValidator(forbiddenValues),
+    validateBody: makeUiConfigValidator(forbiddenValues, { expectedGeneration, expectedRoutes }),
     details: { uiFailure: true },
   });
 }
@@ -270,6 +289,7 @@ export async function checkGatewayHealth({
   baseUrl,
   token,
   timeoutMs = 60000,
+  retiredRoutes = [],
 }) {
   for (const member of members) {
     const route = member.route;
@@ -326,6 +346,15 @@ export async function checkGatewayHealth({
       timeoutMs: Math.min(timeoutMs, 10000),
       validateBody: validateDocumentBody([token]),
       details: { route, container: member.name },
+    });
+  }
+  for (const route of retiredRoutes) {
+    await waitForExpectedResponse({
+      url: `${baseUrl}/v1/${route}/health`,
+      options: { method: 'GET' },
+      expectedStatus: 404,
+      label: `retired route /v1/${route}/health (expected 404)`,
+      timeoutMs: Math.min(timeoutMs, 10000),
     });
   }
 }

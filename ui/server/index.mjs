@@ -7,10 +7,16 @@ import {
   resolvePollIntervalMs,
   resolveRequestTimeoutMs,
 } from './poller.mjs';
+import { createSnapshotRuntime } from './runtime.mjs';
 import { loadSnapshot } from './snapshot.mjs';
 
 function log(message) {
   console.log(`[factory-ui] ${new Date().toISOString()} ${message}`);
+}
+
+function snapshotIntervalMs(env = process.env) {
+  const parsed = Number(env.UI_SNAPSHOT_CHECK_MS || 5000);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 5000;
 }
 
 async function main() {
@@ -25,15 +31,16 @@ async function main() {
   const uiPass = process.env.UI_PASS || '';
   const intervalMs = resolvePollIntervalMs(process.env);
   const requestTimeoutMs = resolveRequestTimeoutMs(process.env);
+  const snapshotCheckMs = snapshotIntervalMs(process.env);
 
   if (!uiUser || !uiPass) {
     console.error('[factory-ui] ERROR UI_USER and UI_PASS are required');
     process.exit(1);
   }
 
-  let snapshot;
+  let initialSnapshot;
   try {
-    snapshot = loadSnapshot(dataDir);
+    initialSnapshot = loadSnapshot(dataDir);
   } catch (error) {
     console.error(`[factory-ui] ERROR failed to load UI snapshot: ${error.message}`);
     process.exit(1);
@@ -43,17 +50,24 @@ async function main() {
     log('MEMBER_API_TOKEN is not set; member status requests will be unauthenticated');
   }
 
-  const poller = new StatusPoller({
-    members: snapshot.members,
-    gatewayUrl,
-    token,
-    intervalMs,
-    requestTimeoutMs,
+  const runtime = createSnapshotRuntime({
+    dataDir,
+    snapshot: initialSnapshot,
+    makePoller: (nextSnapshot) =>
+      new StatusPoller({
+        members: nextSnapshot.members,
+        gatewayUrl,
+        token,
+        intervalMs,
+        requestTimeoutMs,
+      }),
+    log,
   });
 
   const app = createUiServer({
-    snapshot,
-    poller,
+    snapshot: runtime.snapshot,
+    poller: runtime.poller,
+    runtime,
     distDir,
     host,
     port,
@@ -76,14 +90,23 @@ async function main() {
   log(
     `listening on http://${host}:${listening.port} (data=${dataDir}, gateway=${gatewayUrl}, pollIntervalMs=${intervalMs})`,
   );
-  poller.start();
+  runtime.poller.start();
+  const snapshotTimer = setInterval(() => {
+    void runtime.reload();
+  }, snapshotCheckMs);
+  snapshotTimer.unref?.();
 
   let shuttingDown = false;
   const shutdown = async (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
     log(`received ${signal}, shutting down`);
-    poller.stop();
+    clearInterval(snapshotTimer);
+    try {
+      runtime.poller.stop();
+    } catch {
+      // Best effort.
+    }
     try {
       await app.close();
     } catch {

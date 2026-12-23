@@ -16,12 +16,13 @@ function displayCommand(args) {
 }
 
 export class DockerClient {
-  run(args, { env = {}, allowFailure = false, timeoutMs } = {}) {
+  run(args, { env = {}, allowFailure = false, timeoutMs, input } = {}) {
     const spawnOptions = {
       encoding: 'utf8',
       env: { ...process.env, ...env },
       maxBuffer: DEFAULT_MAX_BUFFER,
     };
+    if (typeof input === 'string') spawnOptions.input = input;
     if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
       spawnOptions.timeout = Math.max(1, Math.floor(timeoutMs));
     }
@@ -233,9 +234,13 @@ export class DockerClient {
     this.run(['network', 'rm', networkOrId]);
   }
 
-  listManagedContainers() {
+  listManagedContainers({ installationId } = {}) {
+    const filters = ['--filter', 'label=factory.managed=true'];
+    if (typeof installationId === 'string' && installationId.length > 0) {
+      filters.push('--filter', `label=factory.installation=${installationId}`);
+    }
     const idsResult = this.run(
-      ['ps', '-aq', '--filter', 'label=factory.managed=true'],
+      ['ps', '-aq', ...filters],
       { allowFailure: false },
     );
     const ids = idsResult.stdout
@@ -264,8 +269,16 @@ export class DockerClient {
     );
   }
 
-  removeContainer(nameOrId) {
-    this.run(['rm', '-f', '-v', nameOrId]);
+  removeContainer(nameOrId, { force = true, volumes = true } = {}) {
+    const args = ['rm'];
+    if (force) args.push('-f');
+    if (volumes) args.push('-v');
+    args.push(nameOrId);
+    this.run(args);
+  }
+
+  renameContainer(nameOrId, newName) {
+    this.run(['rename', nameOrId, newName]);
   }
 
   stopContainer(nameOrId, timeoutSeconds = 30) {
@@ -276,18 +289,34 @@ export class DockerClient {
     this.run(['start', nameOrId]);
   }
 
+  containerIp(nameOrId) {
+    const result = this.run(
+      ['container', 'inspect', '--format', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', nameOrId],
+      { allowFailure: true },
+    );
+    if (result.status !== 0) return null;
+    const value = result.stdout.trim();
+    return value.length > 0 ? value : null;
+  }
+
+
   runDetached(args, env = {}) {
     const result = this.run(['run', '-d', ...args], { env });
     return result.stdout.trim();
   }
 
-  execResult(containerName, args, { allowFailure = false, timeoutMs } = {}) {
-    const result = this.run(['exec', containerName, ...args], { allowFailure, timeoutMs });
+  execResult(containerName, args, { allowFailure = false, timeoutMs, input } = {}) {
+    const extra = typeof input === 'string' ? ['-i'] : [];
+    const result = this.run(['exec', ...extra, containerName, ...args], { allowFailure, timeoutMs, ...(input !== undefined ? { input } : {}) });
     return {
       status: result.status,
       stdout: result.stdout || '',
       stderr: result.stderr || '',
     };
+  }
+
+  execInput(containerName, args, input, { allowFailure = false, timeoutMs } = {}) {
+    return this.execResult(containerName, args, { allowFailure, timeoutMs, input });
   }
 
   exec(containerName, args) {
@@ -307,7 +336,10 @@ export class DockerClient {
     return redact(combined);
   }
 
-  validateNginxConfig({ image, configPath, network }) {
+  validateNginxConfig({ image, configPath, configDir, network }) {
+    const mount = configDir
+      ? `${configDir}:/etc/nginx/conf.d:ro`
+      : `${configPath}:/etc/nginx/conf.d/default.conf:ro`;
     const result = this.run(
       [
         'run',
@@ -317,7 +349,7 @@ export class DockerClient {
         '--entrypoint',
         'nginx',
         '-v',
-        `${configPath}:/etc/nginx/conf.d/default.conf:ro`,
+        mount,
         image,
         '-t',
       ],

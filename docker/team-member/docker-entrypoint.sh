@@ -217,25 +217,87 @@ if [[ -f "${AGENTS_PATH}" ]]; then
 fi
 
 # 3. Git setup.
-if [[ "${GIT_ACCESS}" == "1" ]]; then
+SSH_DIR="${DATA_DIR}/ssh"
+KEY_PATH="${SSH_DIR}/id_key"
+KEY_MARKER="${SSH_DIR}/.factory-key.sha256"
+KEY_ARCHIVE_DIR="${SSH_DIR}/factory-key-archive"
+KNOWN_HOSTS="${SSH_DIR}/known_hosts"
+
+key_digest() {
+  sha256sum "$1" | awk '{print $1}'
+}
+
+factory_key_is_current() {
+  [[ -f "${KEY_PATH}" && -f "${KEY_MARKER}" ]] || return 1
+  local marked current
+  marked="$(tr -d '[:space:]' < "${KEY_MARKER}" 2>/dev/null || true)"
+  current="$(key_digest "${KEY_PATH}" 2>/dev/null || true)"
+  [[ -n "${marked}" && "${marked}" == "${current}" ]]
+}
+
+archive_existing_key() {
+  [[ -f "${KEY_PATH}" ]] || return 0
+  mkdir -p "${KEY_ARCHIVE_DIR}"
+  chmod 0700 "${KEY_ARCHIVE_DIR}"
+  local archived
+  archived="$(mktemp -p "${KEY_ARCHIVE_DIR}" "id_key.XXXXXX")"
+  mv -f "${KEY_PATH}" "${archived}"
+  chmod 0600 "${archived}"
+  rm -f "${KEY_MARKER}"
+  log "Archived previous factory SSH key to ${archived}"
+}
+
+if [[ "${GIT_ACCESS}" == "0" ]]; then
+  if factory_key_is_current; then
+    archive_existing_key
+  fi
+  if [[ -n "${GIT_REPO:-}" ]]; then
+    warn "GIT_REPO is ignored because GIT_ACCESS=0"
+  fi
+  if [[ -n "${GIT_SSH_KEY:-}" || -n "${GIT_SSH_KEY_FILE:-}" ]]; then
+    warn "GIT_SSH_KEY/GIT_SSH_KEY_FILE are ignored because GIT_ACCESS=0"
+  fi
+  SHIM_DIR="/opt/no-git"
+  mkdir -p "${SHIM_DIR}"
+  cat > "${SHIM_DIR}/git" <<'EOF'
+#!/usr/bin/env bash
+echo "git access is disabled (GIT_ACCESS=0)" >&2
+exit 126
+EOF
+  chmod 0755 "${SHIM_DIR}/git"
+  export PATH="${SHIM_DIR}:${PATH}"
+  # Keep the shim visible to processes started later with docker exec as well.
+  mkdir -p /usr/local/bin
+  ln -sf "${SHIM_DIR}/git" /usr/local/bin/git
+  log "Git access disabled; installed git PATH shim"
+else
   # Remove a previous GIT_ACCESS=0 shim if this container filesystem is reused.
   if [[ -L /usr/local/bin/git ]] && [[ "$(readlink /usr/local/bin/git 2>/dev/null || true)" == "/opt/no-git/git" ]]; then
     rm -f /usr/local/bin/git
   fi
 
-  SSH_DIR="${DATA_DIR}/ssh"
-  KEY_PATH="${SSH_DIR}/id_key"
-  KNOWN_HOSTS="${SSH_DIR}/known_hosts"
   mkdir -p "${SSH_DIR}"
   chmod 0700 "${SSH_DIR}"
+  KEY_ACTIVE=0
 
   if [[ -n "${GIT_SSH_KEY_FILE:-}" ]]; then
     if [[ ! -f "${GIT_SSH_KEY_FILE}" ]]; then
       fail "GIT_SSH_KEY_FILE does not exist: ${GIT_SSH_KEY_FILE}"
     fi
+    if [[ -f "${KEY_PATH}" ]]; then
+      archive_existing_key
+    fi
     install -m 0600 "${GIT_SSH_KEY_FILE}" "${KEY_PATH}"
+    mkdir -p "${KEY_ARCHIVE_DIR}"
+    chmod 0700 "${KEY_ARCHIVE_DIR}"
+    key_digest "${KEY_PATH}" > "${KEY_MARKER}"
+    chmod 0600 "${KEY_MARKER}"
+    KEY_ACTIVE=1
     log "Installed SSH key from GIT_SSH_KEY_FILE"
   elif [[ -n "${GIT_SSH_KEY:-}" ]]; then
+    if [[ -f "${KEY_PATH}" ]]; then
+      archive_existing_key
+    fi
     if [[ "${GIT_SSH_KEY}" == -----BEGIN* ]]; then
       printf '%s\n' "${GIT_SSH_KEY}" > "${KEY_PATH}"
     else
@@ -245,7 +307,19 @@ if [[ "${GIT_ACCESS}" == "1" ]]; then
       fi
     fi
     chmod 0600 "${KEY_PATH}"
+    mkdir -p "${KEY_ARCHIVE_DIR}"
+    chmod 0700 "${KEY_ARCHIVE_DIR}"
+    key_digest "${KEY_PATH}" > "${KEY_MARKER}"
+    chmod 0600 "${KEY_MARKER}"
+    KEY_ACTIVE=1
     log "Installed SSH key from GIT_SSH_KEY"
+  else
+    if factory_key_is_current; then
+      log "No SSH key configured in this run; archiving stale factory-managed key so it cannot be reused"
+      archive_existing_key
+    elif [[ -f "${KEY_PATH}" ]]; then
+      warn "Existing SSH key at ${KEY_PATH} is not managed by this run; preserving the file but not using it automatically"
+    fi
   fi
 
   touch "${KNOWN_HOSTS}"
@@ -277,7 +351,7 @@ if [[ "${GIT_ACCESS}" == "1" ]]; then
   fi
 
   ssh_opts="-o IdentitiesOnly=yes -o UserKnownHostsFile=${KNOWN_HOSTS} -o StrictHostKeyChecking=accept-new"
-  if [[ -f "${KEY_PATH}" ]]; then
+  if [[ "${KEY_ACTIVE:-0}" == "1" && -f "${KEY_PATH}" ]]; then
     ssh_opts="${ssh_opts} -i ${KEY_PATH}"
   fi
   export GIT_SSH_COMMAND="ssh ${ssh_opts}"
@@ -291,26 +365,6 @@ if [[ "${GIT_ACCESS}" == "1" ]]; then
       log "Workspace is not empty; skipping GIT_REPO clone"
     fi
   fi
-else
-  if [[ -n "${GIT_REPO:-}" ]]; then
-    warn "GIT_REPO is ignored because GIT_ACCESS=0"
-  fi
-  if [[ -n "${GIT_SSH_KEY:-}" || -n "${GIT_SSH_KEY_FILE:-}" ]]; then
-    warn "GIT_SSH_KEY/GIT_SSH_KEY_FILE are ignored because GIT_ACCESS=0"
-  fi
-  SHIM_DIR="/opt/no-git"
-  mkdir -p "${SHIM_DIR}"
-  cat > "${SHIM_DIR}/git" <<'EOF'
-#!/usr/bin/env bash
-echo "git access is disabled (GIT_ACCESS=0)" >&2
-exit 126
-EOF
-  chmod 0755 "${SHIM_DIR}/git"
-  export PATH="${SHIM_DIR}:${PATH}"
-  # Keep the shim visible to processes started later with docker exec as well.
-  mkdir -p /usr/local/bin
-  ln -sf "${SHIM_DIR}/git" /usr/local/bin/git
-  log "Git access disabled; installed git PATH shim"
 fi
 
 # 4. Playwright runtime installation, cached under /data.

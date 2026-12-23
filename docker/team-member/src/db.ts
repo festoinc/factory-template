@@ -22,6 +22,41 @@ export const TERMINAL_STATUSES: ReadonlySet<TaskStatus> = new Set([
   "interrupted",
 ]);
 
+export const LIFECYCLE_STATES = ["ready", "draining", "held", "retired"] as const;
+export type LifecycleState = (typeof LIFECYCLE_STATES)[number];
+export const LIFECYCLE_PROTOCOL_VERSION = 1;
+
+export interface LifecycleSnapshot {
+  protocol: number;
+  state: LifecycleState;
+  operation_id: string | null;
+  revision: number;
+  queued: number;
+  running: number;
+  current_task_id: string | null;
+  retired: boolean;
+}
+
+export class LifecycleError extends Error {
+  status: number;
+  code: string;
+  retryAfter: number | null;
+  state: LifecycleState | null;
+  constructor(message: string, options: { status?: number; code?: string; retryAfter?: number | null; state?: LifecycleState | null } = {}) {
+    super(message);
+    this.name = "LifecycleError";
+    this.status = options.status ?? 409;
+    this.code = options.code ?? "lifecycle_conflict";
+    this.retryAfter = options.retryAfter ?? null;
+    this.state = options.state ?? null;
+  }
+}
+
+const LIFECYCLE_STATE_KEY = "lifecycle_state";
+const LIFECYCLE_OPERATION_KEY = "lifecycle_operation_id";
+const LIFECYCLE_REVISION_KEY = "lifecycle_revision";
+const LIFECYCLE_BOOTSTRAP_KEY = "lifecycle_bootstrap_operation";
+
 export interface TaskRecord {
   id: string;
   message: string;
@@ -153,28 +188,237 @@ export class TaskStore {
       .run(key, value);
   }
 
+  private parseLifecycleState(raw: string | null): LifecycleState {
+    return (LIFECYCLE_STATES as readonly string[]).includes(raw ?? "") ? (raw as LifecycleState) : "ready";
+  }
+
+  private readLifecycle(): { state: LifecycleState; operationId: string | null; revision: number } {
+    const state = this.parseLifecycleState(this.getMeta(LIFECYCLE_STATE_KEY));
+    const operationRaw = this.getMeta(LIFECYCLE_OPERATION_KEY);
+    const operationId = operationRaw && operationRaw.length > 0 ? operationRaw : null;
+    const revisionRaw = this.getMeta(LIFECYCLE_REVISION_KEY);
+    const parsedRevision = revisionRaw && /^\d+$/.test(revisionRaw) ? Number(revisionRaw) : 1;
+    return { state, operationId, revision: Number.isSafeInteger(parsedRevision) && parsedRevision >= 1 ? parsedRevision : 1 };
+  }
+
+  private writeLifecycle(state: LifecycleState, operationId: string | null, revision: number): void {
+    this.db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(LIFECYCLE_STATE_KEY, state);
+    this.db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(LIFECYCLE_OPERATION_KEY, operationId ?? "");
+    this.db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(LIFECYCLE_REVISION_KEY, String(revision));
+  }
+
+  getLifecycle(): LifecycleSnapshot {
+    const lifecycle = this.readLifecycle();
+    const counts = this.countByStatus();
+    const runningTask = this.getRunningTask();
+    return {
+      protocol: LIFECYCLE_PROTOCOL_VERSION,
+      state: lifecycle.state,
+      operation_id: lifecycle.operationId,
+      revision: lifecycle.revision,
+      queued: counts.queued,
+      running: counts.running,
+      current_task_id: runningTask?.id ?? null,
+      retired: lifecycle.state === "retired",
+    };
+  }
+
+  getAdmissionState(): LifecycleState {
+    return this.readLifecycle().state;
+  }
+
+  isAcceptingTasks(): boolean {
+    return this.getAdmissionState() === "ready";
+  }
+
+  isClaimingTasks(): boolean {
+    const state = this.getAdmissionState();
+    return state === "ready" || state === "draining";
+  }
+
+  beginDrain(operationId: string): LifecycleSnapshot {
+    if (typeof operationId !== "string" || operationId.trim().length === 0) {
+      throw new LifecycleError("operation_id is required", { status: 400, code: "invalid_operation" });
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const lifecycle = this.readLifecycle();
+      if (lifecycle.state === "retired") {
+        throw new LifecycleError("retired member cannot begin drain", { status: 409, code: "member_retired", state: lifecycle.state });
+      }
+      if (lifecycle.state === "draining" || lifecycle.state === "held") {
+        if (lifecycle.operationId !== operationId) {
+          throw new LifecycleError("another lifecycle operation owns this member", { status: 409, code: "lifecycle_operation_mismatch", state: lifecycle.state });
+        }
+        this.db.exec("COMMIT");
+        return this.getLifecycle();
+      }
+      this.writeLifecycle("draining", operationId, lifecycle.revision + 1);
+      this.db.exec("COMMIT");
+      return this.getLifecycle();
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  hold(operationId: string): LifecycleSnapshot {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const lifecycle = this.readLifecycle();
+      if (lifecycle.state === "held" && lifecycle.operationId === operationId) {
+        this.db.exec("COMMIT");
+        return this.getLifecycle();
+      }
+      if ((lifecycle.state !== "draining" && lifecycle.state !== "held") || lifecycle.operationId !== operationId) {
+        throw new LifecycleError("member is not draining under this operation", { status: 409, code: "lifecycle_operation_mismatch", state: lifecycle.state });
+      }
+      const counts = this.countByStatus();
+      if (counts.queued > 0 || counts.running > 0) {
+        throw new LifecycleError(`member still has queued=${counts.queued} running=${counts.running}`, { status: 409, code: "member_busy", state: lifecycle.state });
+      }
+      this.writeLifecycle("held", operationId, lifecycle.revision + 1);
+      this.db.exec("COMMIT");
+      return this.getLifecycle();
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  resumeLifecycle(operationId: string): LifecycleSnapshot {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const lifecycle = this.readLifecycle();
+      if (lifecycle.state === "ready") {
+        if (lifecycle.operationId === null || lifecycle.operationId === operationId) {
+          if (lifecycle.operationId !== null) this.writeLifecycle("ready", null, lifecycle.revision + 1);
+          this.db.exec("COMMIT");
+          return this.getLifecycle();
+        }
+        throw new LifecycleError("another lifecycle operation owns this member", { status: 409, code: "lifecycle_operation_mismatch", state: lifecycle.state });
+      }
+      if ((lifecycle.state !== "draining" && lifecycle.state !== "held") || lifecycle.operationId !== operationId) {
+        throw new LifecycleError("member is not held or draining under this operation", { status: 409, code: "lifecycle_operation_mismatch", state: lifecycle.state });
+      }
+      this.writeLifecycle("ready", null, lifecycle.revision + 1);
+      this.db.exec("COMMIT");
+      return this.getLifecycle();
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  retire(operationId: string): LifecycleSnapshot {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const lifecycle = this.readLifecycle();
+      if (lifecycle.state === "retired") {
+        this.db.exec("COMMIT");
+        return this.getLifecycle();
+      }
+      if (lifecycle.state !== "held" || lifecycle.operationId !== operationId) {
+        throw new LifecycleError("member must be held by this operation before retirement", { status: 409, code: "lifecycle_operation_mismatch", state: lifecycle.state });
+      }
+      const counts = this.countByStatus();
+      if (counts.queued > 0 || counts.running > 0) {
+        throw new LifecycleError(`member still has queued=${counts.queued} running=${counts.running}`, { status: 409, code: "member_busy", state: lifecycle.state });
+      }
+      this.writeLifecycle("retired", null, lifecycle.revision + 1);
+      this.db.exec("COMMIT");
+      return this.getLifecycle();
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  claimForOperation(operationId: string): LifecycleSnapshot {
+    if (typeof operationId !== "string" || operationId.trim().length === 0) {
+      throw new LifecycleError("operation_id is required", { status: 400, code: "invalid_operation" });
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const lifecycle = this.readLifecycle();
+      if (lifecycle.state === "held" && lifecycle.operationId === operationId) {
+        this.db.exec("COMMIT");
+        return this.getLifecycle();
+      }
+      if (lifecycle.state === "draining" && lifecycle.operationId === operationId) {
+        this.writeLifecycle("held", operationId, lifecycle.revision + 1);
+      } else if (lifecycle.state === "held" && lifecycle.operationId !== operationId) {
+        throw new LifecycleError("another lifecycle operation owns this member", { status: 409, code: "lifecycle_operation_mismatch", state: lifecycle.state });
+      } else {
+        const counts = this.countByStatus();
+        if (counts.queued > 0 || counts.running > 0) {
+          throw new LifecycleError("cannot claim a member with pending work", { status: 409, code: "member_busy", state: lifecycle.state });
+        }
+        this.writeLifecycle("held", operationId, lifecycle.revision + 1);
+      }
+      this.db.exec("COMMIT");
+      return this.getLifecycle();
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  initializeStartupHeld(operationId: string): boolean {
+    if (typeof operationId !== "string" || operationId.trim().length === 0) return false;
+    if (this.getMeta(LIFECYCLE_BOOTSTRAP_KEY) === operationId) return false;
+    this.claimForOperation(operationId);
+    this.setMeta(LIFECYCLE_BOOTSTRAP_KEY, operationId);
+    return true;
+  }
+
   createTask(message: string, idempotencyKey: string | null = null): { task: TaskRecord; created: boolean } {
     const id = `tsk_${randomBytes(12).toString("hex")}`;
     const createdAt = nowIso();
-    const info = this.db
-      .prepare(
-        `INSERT INTO tasks (id, message, status, idempotency_key, created_at)
-         VALUES (?, ?, 'queued', ?, ?)
-         ON CONFLICT(idempotency_key) DO NOTHING`,
-      )
-      .run(id, message, idempotencyKey, createdAt);
-
-    if (Number(info.changes) === 0) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
       if (idempotencyKey !== null) {
         const existing = this.getTaskByIdempotencyKey(idempotencyKey);
-        if (existing) return { task: existing, created: false };
+        if (existing) {
+          this.db.exec("COMMIT");
+          return { task: existing, created: false };
+        }
       }
-      throw new Error("failed to create task");
-    }
+      const lifecycle = this.readLifecycle();
+      if (lifecycle.state !== "ready") {
+        const code = lifecycle.state === "draining" ? "member_draining" : lifecycle.state === "held" ? "member_held" : "member_retired";
+        throw new LifecycleError(
+          lifecycle.state === "draining" ? "member is draining; retry later" : "member is not accepting new work",
+          { status: 503, code, retryAfter: 5, state: lifecycle.state },
+        );
+      }
+      const info = this.db
+        .prepare(
+          `INSERT INTO tasks (id, message, status, idempotency_key, created_at)
+           VALUES (?, ?, 'queued', ?, ?)
+           ON CONFLICT(idempotency_key) DO NOTHING`,
+        )
+        .run(id, message, idempotencyKey, createdAt);
 
-    const task = this.getTask(id);
-    if (!task) throw new Error("failed to read created task");
-    return { task, created: true };
+      if (Number(info.changes) === 0) {
+        if (idempotencyKey !== null) {
+          const existing = this.getTaskByIdempotencyKey(idempotencyKey);
+          if (existing) {
+            this.db.exec("COMMIT");
+            return { task: existing, created: false };
+          }
+        }
+        throw new Error("failed to create task");
+      }
+
+      const task = this.getTask(id);
+      if (!task) throw new Error("failed to read created task");
+      this.db.exec("COMMIT");
+      return { task, created: true };
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* ignore */ }
+      throw error;
+    }
   }
 
   getTask(id: string): TaskRecord | null {
@@ -237,18 +481,36 @@ export class TaskStore {
   }
 
   claimNextQueuedTask(): TaskRecord | null {
-    const row = this.db
-      .prepare(
-        "SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1",
-      )
-      .get() as { id: string } | undefined;
-    if (!row) return null;
-    const startedAt = nowIso();
-    const info = this.db
-      .prepare("UPDATE tasks SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'")
-      .run(startedAt, row.id);
-    if (Number(info.changes) === 0) return null;
-    return this.getTask(row.id);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!this.isClaimingTasks()) {
+        this.db.exec("COMMIT");
+        return null;
+      }
+      const row = this.db
+        .prepare(
+          "SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1",
+        )
+        .get() as { id: string } | undefined;
+      if (!row) {
+        this.db.exec("COMMIT");
+        return null;
+      }
+      const startedAt = nowIso();
+      const info = this.db
+        .prepare("UPDATE tasks SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'")
+        .run(startedAt, row.id);
+      if (Number(info.changes) === 0) {
+        this.db.exec("COMMIT");
+        return null;
+      }
+      const task = this.getTask(row.id);
+      this.db.exec("COMMIT");
+      return task;
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* ignore */ }
+      throw error;
+    }
   }
 
   setTaskResult(id: string, result: unknown): void {

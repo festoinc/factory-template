@@ -63,9 +63,12 @@ created in the project root after installation — never inside `.factory/`.
   named `factory-docker_<route>` and a dedicated route network; the companion is
   the only privileged factory container.
 - Never touch unrelated Docker containers/networks/images or run `docker system prune`.
-- Do not hand-edit generated `.factory/members-map.yaml` or
-  `.factory/nginx/members.conf`; edit inputs under `.factory/` and re-run
-  `.factory/install.sh` (or `./install.sh` on a fresh checkout before relocation).
+- Do not hand-edit generated `.factory/members-map.yaml`, an immutable `.factory/workflows/generation-<N>.yaml`,
+  `.factory/nginx/conf.d/members.conf` or `.factory/ui-data/`. For routine changes after
+  installation (add/retire a member, edit role files, update `flow.yaml`), edit inputs
+  under `.factory/` and use `.factory/team.sh plan` then `.factory/team.sh apply`.
+  Shared changes (provider, credentials, review key, shared `PROJECT.md`/task-guide
+  seeds, shared runtime/UI image) require an explicit `.factory/install.sh` run.
 
 ## Required user decisions checklist
 
@@ -123,9 +126,10 @@ Check:
   an update/reinstall of the existing factory (rerunning `.factory/install.sh` on an
   existing install, or `./install.sh` from a fresh checkout, preserves data) or the
   wrong host. Do not run `.factory/delete.sh` without explicit instruction.
-- If `.factory/install.sh` already exists, this project is already installed: use
-  `.factory/install.sh` for later runs; do not copy a fresh factory repo into the
-  project root over `.factory/`.
+- If `.factory/install.sh` already exists, this project is already installed:
+  routine team changes use `.factory/team.sh plan`/`apply`; `.factory/install.sh` is
+  for first install, repair/migration and shared changes. Do not copy a fresh factory
+  repo into the project root over `.factory/`.
 
 **Discuss with the user:** confirm this is the intended machine, the existing
 factory state (if any), and that they want to continue on this host. Wait for their
@@ -488,7 +492,8 @@ On the first run from a fresh checkout, `install.sh` first moves all factory fil
 setup inputs into `.factory/`, removes the factory clone's `.git/`, and re-executes
 itself as `.factory/install.sh`. After that, the project root contains only the hidden
 `.factory/` home (plus `AGENTS.md` once Step 10 creates it) and is a regular non-git
-project folder. Use `.factory/install.sh` for all later reruns from the project root.
+project folder. Use `.factory/team.sh plan` / `apply` for routine team changes and
+`.factory/install.sh` for repair, migration and shared changes from the project root.
 
 Run with a generous timeout: first run installs host-side installer deps (`npm ci`),
 builds each distinct member image profile from `.factory/docker/team-member`
@@ -534,21 +539,20 @@ Notes:
   stays confined to the Docker panel and leaves member health, tasks, documents and
   lessons usable. Image editing, workload controls and VM support remain outside
   this phase.
-- UI snapshot/redeploy rule: `factory-ui` reads `.factory/ui-data/` (sanitized flow,
-  install-time factory `PROJECT.md`, member metadata/settings) at startup only.
-  Changes to `.factory/flow.yaml`, `.factory/PROJECT.md`,
-  `.factory/global_config.yaml`, or role instruction files under `.factory/` are
-  **not** live in the UI snapshot (Flow/config); rerun `.factory/install.sh` after
-  changes to regenerate the snapshot and recreate `factory-ui` when changed. An
-  unchanged rerun keeps the existing `factory-ui` container. Member statuses poll live
-  every 60 seconds, and the Members page loads each member's three documents and
-  (for `docker_access: isolated`) live environment status from that container through
-  the UI backend; pressing **Refresh** reloads open document viewers and open Docker
-  details (per-member document API edits need no redeploy). Static config (image
-  profile, Docker access mode, configured limits, Playwright/Git flags), flow and
-  snapshot `PROJECT.md` require rerunning the installer to change; Docker state,
-  container counts/usage, container list, log tails, member health/tasks and live
-  documents refresh from member APIs without redeploying the UI.
+- UI snapshot/live-generation rule: `factory-ui` mounts `.factory/ui-data:/ui-data:ro`
+  and reads the small `manifest.json` pointer to a complete, sanitized, versioned
+  snapshot generation under `ui-data/generations/<generation>/`. The dashboard checks
+  for a new manifest on requests/periodically, validates the manifest revision and
+  files, then swaps the in-memory snapshot and status poller together (stopping old
+  polls and keeping the previous pair on error). Routine `.factory/team.sh apply`
+  publishes new generations for route/role/flow changes without rebuilding or
+  recreating `factory-ui`; `.factory/install.sh` upgrades the UI image itself. Member
+  statuses poll live every 60 seconds, and the Members page loads each member's three
+  documents and (for `docker_access: isolated`) live environment status from that
+  container through the UI backend; pressing **Refresh** reloads configuration, open
+  document viewers, lessons and open Docker details. Retired routes disappear from
+  config, status polling, lesson routes and document endpoints. Snapshot
+  `PROJECT.md` (Flow page) still changes only when a new snapshot is published.
 - `factory-ui` has no host port, mounts only `.factory/ui-data:/ui-data:ro`, receives
   `MEMBER_API_TOKEN` and `LESSON_REVIEW_KEY` as backend-only env, and uses `GATEWAY_URL=http://factory-nginx`.
   Never put secrets in UI inputs; responses and built assets must not contain tokens
@@ -578,6 +582,88 @@ Notes:
   companion image are preflighted before resources are replaced. Disabling or
   removing a route removes only its companion, route network and socket while
   preserving its data/engine directory and not disturbing other routes.
+
+---
+
+## Step 8b — Routine changes after installation (`team.sh`)
+
+After installation, edit `.factory/global_config.yaml`, the affected role files and
+(when needed) `.factory/flow.yaml`, then preview and apply explicitly from the
+project root or anywhere:
+
+```sh
+.factory/team.sh plan
+.factory/team.sh apply
+```
+
+`team.sh` resolves its own factory home, requires `.factory-home`, installed
+dependencies and a running compatible factory, works from any current directory and
+never touches Git metadata. `plan` is strictly read-only (no builds, pulls, Docker
+mutation, state writes, key generation, task submission or document updates).
+`apply` acquires the installation lock, recomputes and prints the plan, then runs
+the ordered, recoverable sequence: preflight/validate/resolve images, stage held
+candidates, drain affected members, cut over replacements safely, verify candidates
+(model/role/tools/Playwright/engine/image), publish gateway/manager/dashboard outputs,
+atomically advance `.factory/runtime/applied.json`, then resume and clean up.
+
+Key behaviors:
+
+- **Add a member**: add its entry and role file. With a compatible installed image
+  the preview shows `create ... default image already installed`; gateway, manager
+  and dashboard refresh.
+- **Change a role's text**: drains only that member, conditionally updates its live
+  `AGENTS.md`, verifies and resumes it. Container IDs, gateway routes, workspace/data
+  and lessons stay intact; no gateway reload occurs for text-only changes.
+- **Change model/tools/image profile/Git/limits/engine settings**: drains and replaces
+  only the affected runtime (combined role edits happen in the same drain). Images
+  pinned at install stay pinned; a newly requested profile/recipe builds once in
+  preflight before any drain.
+- **Retire a route**: remove its config (and reassign/remove workflow stages first;
+  a remaining stage reference reports its ID and blocks the whole apply before Docker
+  changes). Drain, withdraw, stop/retire and remove only its containers/companions,
+  while keeping `.factory/members/<route>/{workspace,data}` and retirement digests.
+  To restore the same identity, add its config back and pass `--restore <route>` to
+  both plan and apply. Retained data is shown in the preview; a fresh identity must
+  use a different unused route.
+- **Role conflicts**: live API overrides are preserved by default. If the host file
+  changed while a distinct live override exists (or there is no baseline), the plan
+  blocks with the route and both resolution options. Resolve with
+  `--role-source <route>=file` (push host source) or `--role-source <route>=live`
+  (accept live override and record the current host digest). Repeat per route.
+- **Options**: `--drain-timeout <seconds>` (positive integer, default 300 for the
+  whole drain step; timeout reports blocking route/task/queued count and resumes its
+  holds); `--restore <route>`; `--role-source <route>=file|live`. Malformed values,
+  contradictory choices and options for unrelated routes are rejected (exit `2`).
+- **Exit codes**: `0` valid preview/successful apply/recovery/no-op; `2` invalid
+  input or blocked plan; `1` execution failure with recovery complete; `3` incomplete
+  recovery (`.factory/runtime/pending.json` remains and blocks further applies).
+- **Recovery**: an interrupted or failed apply leaves a journal under
+  `.factory/runtime/`; run `.factory/team.sh recover` under the same lock. It
+  inspects actual Docker/state, rolls back pre-commit changes or finishes committed
+  generation cleanup, and a second recovery with nothing pending is a no-op. Never
+  edit or delete `.factory/runtime/` manually while it contains a pending operation.
+- **Shared changes**: changes to provider, credentials, review key, shared
+  `PROJECT.md`/task-guide seeds or the shared UI/runtime/UI image are blocked in
+  routine apply, listing affected routes; use an explicit `.factory/install.sh` run.
+- **Migration for existing installations**: if the factory was created before Phase
+  16 lifecycle state, first run `.factory/install.sh --plan` to preview required
+  restarts, potential one-time maintenance downtime and per-route role conflicts
+  (accepts the same `--role-source`/`--restore` choices), then `.factory/install.sh`.
+  Legacy members cannot enforce admission, so migration schedules a one-time
+  maintenance window to quiesce submissions and wait for queued/running work to reach
+  zero; it never force-removes active legacy workers. Verified legacy containers may
+  be adopted and their IDs recorded until the next needed replacement adds the
+  installation label.
+
+`stop.sh`/`delete.sh` fail closed unless `.factory-home`, `runtime/installation-id`
+and matching `runtime/applied.json` are present and every owned container/network
+is verified; delete acquires the shared lock, checks pending work under it, verifies
+mounts/networks and deletes by verified IDs (preserving unrelated resources).
+
+State files are private under `.factory/runtime/` (operator-only, files mode `0600`):
+`installation-id`, `applied.json`, `pending.json`, `operations/<operation-id>/` and
+`install.lock`. They never store raw Docker inspect output, env values, tokens,
+private keys or task content; role backups exist only for the pending operation.
 
 ---
 
@@ -704,8 +790,9 @@ Also confirm project description and task-guide wiring:
   without `/session/reset` or container restart (each task runs in a fresh Pi session).
 
 If anything is wrong: inspect logs (never print secrets), explain the issue to the
-user, agree on the fix, rerun `.factory/install.sh` (and restart if needed), and
-re-verify.
+user, agree on the fix, rerun `.factory/install.sh` (and restart if needed) or use
+`.factory/team.sh plan`/`apply` for routine changes, and re-verify. Use
+`.factory/team.sh recover` if an apply was interrupted.
 
 **Optional end-to-end check:** ask the user first (it uses provider tokens) before
 submitting one tiny task to one member — e.g. `POST /v1/<route>/tasks` with
@@ -781,9 +868,10 @@ Validate before handoff:
   `.factory/members-map.yaml`, and `.factory/how_to_work_with_tasks.md` are under
   `.factory/`.
 
-If you changed `.factory/flow.yaml` after install, rerun `.factory/install.sh` so the
-UI snapshot updates (and mention this to the user). Ask the user to review/finalize
-`AGENTS.md` with you.
+If you changed `.factory/flow.yaml` after install, run `.factory/team.sh plan` then
+`.factory/team.sh apply` so the published workflow, manager map and UI snapshot update
+without restarting unrelated members (and mention this to the user). Ask the user to
+review/finalize `AGENTS.md` with you.
 
 ---
 
@@ -793,19 +881,25 @@ UI snapshot updates (and mention this to the user). Ask the user to review/final
   factory home (`members/`, `nginx/`, `ui-data/`, `members-map.yaml`, source,
   config, docs, instruction files). After install it is a regular non-git folder
   (the factory clone `.git` was removed); do not delete or move it.
-- With the user's confirmation, copy `.factory/stop.sh` somewhere convenient for
-  emergency stops, e.g.:
+- With the user's confirmation, copy the installation-specific launcher generated at
+  `.factory/emergency-stop.sh` somewhere convenient for emergency stops, e.g.:
 
   ```bash
-  cp .factory/stop.sh ~/factory-stop.sh
+  cp .factory/emergency-stop.sh ~/factory-stop.sh
   chmod +x ~/factory-stop.sh
   ```
 
-  `.factory/stop.sh` works from anywhere (it finds containers by Docker labels) and
-  stops nginx first, then `factory-ui`, all member workers, and finally dedicated
-  engine companions gracefully, preserving all data, containers, engine cache, and
-  `.factory/ui-data`. It is not a delete. Re-running `.factory/install.sh` from the
-  project root starts existing containers again and preserves workspace/data.
+  The launcher embeds the original factory-home path, so a copied launcher still
+  targets only this installed factory. It stops nginx first, then `factory-ui`, all
+  member workers (including staged/rollback containers), and finally dedicated engine
+  companions gracefully, preserving all data, containers, engine cache and
+  `.factory/ui-data`. It signals any active apply writer to stop progressing and
+  leaves a durable recovery point plus `.factory/runtime/emergency-stop.json`; it is
+  not a delete. After an emergency stop, recovery/apply is refused until the operator
+  explicitly restarts the factory with `.factory/install.sh` from the project root
+  (which starts existing containers, preserves workspace/data and clears the marker).
+  Older copy-anywhere emergency scripts that stop by daemon-wide `factory.managed`
+  labels should be replaced with the generated launcher.
 
 - Present the final handoff to the user (without printing secrets):
   - installation succeeded; gateway base URL `http://127.0.0.1:9000` and dashboard
@@ -827,16 +921,20 @@ UI snapshot updates (and mention this to the user). Ask the user to review/final
   - authenticated calls require `Authorization: Bearer <MEMBER_API_TOKEN>` from
     `.factory/.env`;
   - project directory and `.factory/` factory home paths, and emergency stop path;
-  - how to update: edit files under `.factory/` (`global_config.yaml`, instructions,
-    `PROJECT.md`, `flow.yaml`, `.env`) and rerun `.factory/install.sh` from the project
-    root (data preserved; UI snapshot/container refreshes only on rerun). For
-    per-member document edits use the member document API (see manager `AGENTS.md`);
-    those persist in member `/data` and are not overwritten by install reruns;
-  - `.factory/delete.sh` stops workers before engines, removes managed containers
-    (including companions), owned route networks and `factory-net`, and deletes
-    factory runtime state under `.factory/` (`members/` including engine cache,
-    `nginx/`, `ui-data/`, `members-map.yaml`) — do not run unless the user explicitly
-    asks; it preserves factory source/config/inputs under `.factory/`, `AGENTS.md`,
-    unrelated Docker resources, and images such as `team-member:local`,
-    `team-member:debian-full`, custom `team-member:custom-*` images, and
-    `factory-ui:local`.
+  - how to update: routine team changes use `.factory/team.sh plan` then
+    `.factory/team.sh apply` (add/update/replace/retire routes and role text; retire
+    keeps data for explicit `--restore`); shared changes (provider, credentials,
+    review key, shared `PROJECT.md`/task-guide seeds, shared runtime/UI image) use
+    `.factory/install.sh` (or `.factory/install.sh --plan` first for migration).
+    For per-member document edits use the member document API (see manager
+    `AGENTS.md`); those persist in member `/data` and are not overwritten by install
+    reruns or routine role updates unless explicitly resolved with `--role-source`;
+  - `.factory/delete.sh` refuses during an active/unresolved apply, stops workers
+    before engines, removes only this installation's containers (including companions
+    and staged/rollback resources), owned route networks and `factory-net`, and
+    deletes factory runtime state under `.factory/` (`members/` including engine
+    cache, `nginx/`, `ui-data/`, `members-map.yaml`, `workflows/`,
+    `runtime/`) — do not run unless the user explicitly asks; it preserves factory
+    source/config/inputs under `.factory/`, `AGENTS.md`, unrelated Docker resources,
+    and images such as `team-member:local`, `team-member:debian-full`, custom
+    `team-member:custom-*` images, and `factory-ui:local`.

@@ -2,7 +2,19 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-CHECK_INSTALL_DIR="${SCRIPT_DIR}/tools/install"
+PLAN_ONLY=0
+for arg in "$@"; do
+  if [[ "$arg" == "--plan" ]]; then
+    PLAN_ONLY=1
+  fi
+done
+
+FRESH_PLAN=0
+if [[ ! -f "${SCRIPT_DIR}/.factory-home" ]]; then
+  if [[ "${PLAN_ONLY}" == "1" ]]; then
+    FRESH_PLAN=1
+  fi
+fi
 
 log() {
   printf '[install] %s\n' "$*"
@@ -14,16 +26,33 @@ die() {
 }
 
 command -v node >/dev/null 2>&1 || die "node is required (Node.js >= 20)"
-command -v npm >/dev/null 2>&1 || die "npm is required"
-command -v docker >/dev/null 2>&1 || die "docker is required"
-
 node -e 'const major = Number(process.versions.node.split(".")[0]); if (!Number.isFinite(major) || major < 20) process.exit(1);' \
   || die "Node.js >= 20 is required (found $(node --version 2>/dev/null || echo unknown))"
 
-docker info >/dev/null 2>&1 || die "Docker daemon is not reachable"
+INSTALL_DIR="${SCRIPT_DIR}/tools/install"
+[[ -f "${INSTALL_DIR}/package.json" && -f "${INSTALL_DIR}/package-lock.json" ]] \
+  || die "installer package files are missing under ${INSTALL_DIR}"
 
-[[ -f "${CHECK_INSTALL_DIR}/package.json" && -f "${CHECK_INSTALL_DIR}/package-lock.json" ]] \
-  || die "installer package files are missing under ${CHECK_INSTALL_DIR}"
+installer_deps_ready() {
+  [[ -d "${INSTALL_DIR}/node_modules/yaml" ]] \
+    && [[ -f "${INSTALL_DIR}/node_modules/.package-lock.json" ]] \
+    && [[ ! "${INSTALL_DIR}/package.json" -nt "${INSTALL_DIR}/node_modules/.package-lock.json" ]] \
+    && [[ ! "${INSTALL_DIR}/package-lock.json" -nt "${INSTALL_DIR}/node_modules/.package-lock.json" ]]
+}
+
+if [[ "${PLAN_ONLY}" == "1" ]]; then
+  if [[ ! -d "${INSTALL_DIR}/node_modules/yaml" || ! -f "${INSTALL_DIR}/node_modules/.package-lock.json" ]]; then
+    die "installer dependencies are missing; install.sh --plan never installs dependencies"
+  fi
+  exec node "${INSTALL_DIR}/install.mjs" "$@"
+fi
+if [[ "${FRESH_PLAN}" == "1" ]]; then
+  die "unreachable fresh plan state"
+fi
+
+command -v npm >/dev/null 2>&1 || die "npm is required"
+command -v docker >/dev/null 2>&1 || die "docker is required"
+docker info >/dev/null 2>&1 || die "Docker daemon is not reachable"
 
 # First run from a fresh factory source checkout: relocate everything except
 # .factory/, .git/, and the manager AGENTS.md into .factory/ so the project root
@@ -55,10 +84,7 @@ ROOT_DIR="${SCRIPT_DIR}"
 INSTALL_DIR="${ROOT_DIR}/tools/install"
 
 cd "${INSTALL_DIR}"
-if [[ ! -d node_modules/yaml ]] \
-  || [[ ! -f node_modules/.package-lock.json ]] \
-  || [[ package.json -nt node_modules/.package-lock.json ]] \
-  || [[ package-lock.json -nt node_modules/.package-lock.json ]]; then
+if ! installer_deps_ready; then
   log "Installing installer dependencies (npm ci)"
   npm ci --no-audit --no-fund
 fi
