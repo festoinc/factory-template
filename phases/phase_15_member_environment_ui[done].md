@@ -1,5 +1,7 @@
 # Phase 15 — Member environments in the dashboard
 
+**Status** — Done in `eec30cd`.
+
 After phases 11–14, show operators which environment each member uses and whether a QA stack is running. Keep YAML as the configuration source. Extend the existing Members page and its authenticated data path.
 
 ## User experience

@@ -1,5 +1,7 @@
 # Phase 13 — Dedicated Docker engines for QA
 
+**Status** — Done in `eec30cd`. Live verification of privileged Docker-in-Docker workloads remains outstanding.
+
 After phases 11 and 12, allow a trusted QA member to build and run a Compose project with its own Docker engine. The image controls installed tools. The administrator grants Docker access separately.
 
 ```yaml

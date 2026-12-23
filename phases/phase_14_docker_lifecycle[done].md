@@ -1,5 +1,7 @@
 # Phase 14 — Resource limits and task cleanup
 
+**Status** — Done in `eec30cd`. Live verification of privileged Docker-in-Docker workloads remains outstanding.
+
 Phase 13 gives each enabled member a private engine. The worker runs one task at a time. Use that boundary to keep abandoned Compose projects from consuming resources or contaminating the next result.
 
 ```yaml

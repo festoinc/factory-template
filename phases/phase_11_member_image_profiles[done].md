@@ -1,5 +1,7 @@
 # Phase 11 — Per-member image profiles
 
+**Status** — Done in `eec30cd`.
+
 The installer currently builds one `team-member:local` image and passes its ID to every member. A team should be able to run a lightweight developer alongside a QA member with Debian's broader build toolchain. This phase builds on phase 3 and preserves the member API, private data, documents and lessons.
 
 ## Configuration

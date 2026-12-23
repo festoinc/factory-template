@@ -1,5 +1,7 @@
 # Phase 12 — Custom member images
 
+**Status** — Done in `eec30cd`.
+
 After phase 11, an administrator can supply a Dockerfile for tools that the built-in profiles lack. The factory still provides the member runtime.
 
 ## Configuration
