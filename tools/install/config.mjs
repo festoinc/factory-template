@@ -13,6 +13,11 @@ const TOP_LEVEL_KEYS = new Set(['provider', 'members']);
 const MEMBER_KEYS = new Set([
   'model',
   'instruction_file',
+  'image',
+  'dockerfile',
+  'docker_access',
+  'resources',
+  'docker_resources',
   'playwright',
   'git_access',
   'git_repo',
@@ -20,8 +25,432 @@ const MEMBER_KEYS = new Set([
   'git_ssh_key_file',
 ]);
 
+export const MEMBER_DOCKER_ACCESS_MODES = Object.freeze(['disabled', 'isolated']);
+export const DEFAULT_MEMBER_DOCKER_ACCESS = 'disabled';
+export const MEMBER_DOCKER_SOCKET_DIR = '/run/factory-docker';
+export const MEMBER_DOCKER_SOCKET_PATH = '/run/factory-docker/docker.sock';
+export const MEMBER_DOCKER_HOST = `unix://${MEMBER_DOCKER_SOCKET_PATH}`;
+
+const RESOURCE_LIMIT_KEYS = new Set(['cpus', 'memory']);
+const MEMORY_LIMIT_RE = /^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)[bkmgt]?$/i;
+
+function parseCpuLimit(value, label) {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) {
+      throw new ConfigError(`global_config.yaml: ${label} must be a positive number`);
+    }
+    return String(value);
+  }
+  if (typeof value === 'string' && /^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$/.test(value.trim())) {
+    const trimmed = value.trim();
+    if (Number(trimmed) > 0) return trimmed;
+  }
+  throw new ConfigError(`global_config.yaml: ${label} must be a positive number`);
+}
+
+function parseMemoryLimit(value, label) {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0 || !Number.isInteger(value)) {
+      throw new ConfigError(
+        `global_config.yaml: ${label} must be a positive size such as "4g" or "512m"`,
+      );
+    }
+    return String(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (MEMORY_LIMIT_RE.test(trimmed) && Number.parseFloat(trimmed) > 0) {
+      return trimmed;
+    }
+  }
+  throw new ConfigError(
+    `global_config.yaml: ${label} must be a positive size such as "4g" or "512m"`,
+  );
+}
+
+export function resolveResourceLimits(value, label) {
+  if (value === undefined) return undefined;
+  const where = label || 'resources';
+  if (!isPlainObject(value)) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} must be a mapping with optional positive cpus and memory`,
+    );
+  }
+  for (const key of Object.keys(value)) {
+    if (!RESOURCE_LIMIT_KEYS.has(key)) {
+      throw new ConfigError(
+        `global_config.yaml: ${where} has unknown key "${key}" (supported: cpus, memory)`,
+      );
+    }
+  }
+  const limits = {};
+  if (Object.prototype.hasOwnProperty.call(value, 'cpus')) {
+    limits.cpus = parseCpuLimit(value.cpus, `${where}.cpus`);
+  }
+  if (Object.prototype.hasOwnProperty.call(value, 'memory')) {
+    limits.memory = parseMemoryLimit(value.memory, `${where}.memory`);
+  }
+  return Object.keys(limits).length > 0 ? limits : undefined;
+}
+
+export function dockerCompanionNameForRoute(route) {
+  return `factory-docker_${route}`;
+}
+
+export function dockerRouteNetworkForRoute(route) {
+  return `factory-docker-net_${route}`;
+}
+
+export function resolveMemberDockerAccess(value, label) {
+  if (value === undefined) return DEFAULT_MEMBER_DOCKER_ACCESS;
+  const where = label || 'docker_access';
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} must be one of: ${MEMBER_DOCKER_ACCESS_MODES.join(', ')}`,
+    );
+  }
+  const mode = value.trim();
+  if (!MEMBER_DOCKER_ACCESS_MODES.includes(mode)) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} must be one of: ${MEMBER_DOCKER_ACCESS_MODES.join(', ')} (got "${value}")`,
+    );
+  }
+  return mode;
+}
+
+export const CUSTOM_MEMBER_IMAGE_PROFILE = 'custom';
+export const MEMBER_IMAGE_PROFILES = Object.freeze({
+  default: Object.freeze({
+    name: 'default',
+    runtimeBase: 'node:24-bookworm-slim',
+    runtimeImage: 'node:24-bookworm-slim',
+    tag: 'team-member:local',
+    localTag: 'team-member:local',
+    buildArgs: Object.freeze({ RUNTIME_IMAGE: 'node:24-bookworm-slim' }),
+  }),
+  'debian-full': Object.freeze({
+    name: 'debian-full',
+    runtimeBase: 'node:24-bookworm',
+    runtimeImage: 'node:24-bookworm',
+    tag: 'team-member:debian-full',
+    localTag: 'team-member:debian-full',
+    buildArgs: Object.freeze({ RUNTIME_IMAGE: 'node:24-bookworm' }),
+  }),
+  custom: Object.freeze({
+    name: CUSTOM_MEMBER_IMAGE_PROFILE,
+    runtimeBase: null,
+    runtimeImage: null,
+    tag: null,
+    localTag: null,
+    buildArgs: Object.freeze({}),
+    custom: true,
+  }),
+});
+export const DEFAULT_MEMBER_IMAGE_PROFILE = 'default';
+const MEMBER_IMAGE_NAMES = Object.freeze(Object.keys(MEMBER_IMAGE_PROFILES));
+const BUILTIN_MEMBER_IMAGE_NAMES = Object.freeze(
+  MEMBER_IMAGE_NAMES.filter((name) => name !== CUSTOM_MEMBER_IMAGE_PROFILE),
+);
+
+export function isSupportedMemberImageName(name) {
+  return (
+    typeof name === 'string' &&
+    Object.prototype.hasOwnProperty.call(MEMBER_IMAGE_PROFILES, name)
+  );
+}
+
+export function resolveMemberImageProfile(value, label) {
+  if (value === undefined) return MEMBER_IMAGE_PROFILES[DEFAULT_MEMBER_IMAGE_PROFILE];
+  const where = label || 'image';
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} must be one of: ${MEMBER_IMAGE_NAMES.join(', ')}`,
+    );
+  }
+  const name = value.trim();
+  if (!isSupportedMemberImageName(name)) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} must be one of: ${MEMBER_IMAGE_NAMES.join(', ')} (got "${value}")`,
+    );
+  }
+  return MEMBER_IMAGE_PROFILES[name];
+}
+
 function sha256(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function isPathInside(parent, child) {
+  const relative = path.relative(parent, child);
+  return (
+    relative.length > 0 &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+function realpathOrConfigError(target, label, action) {
+  try {
+    return fs.realpathSync(target);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      throw new ConfigError(`${label} ${action} does not exist: ${target}`);
+    }
+    throw new ConfigError(`${label} ${action} cannot be resolved: ${target} (${err.code || err.message})`);
+  }
+}
+
+function assertContextNoEscapingSymlinks(dir, realContext, label) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (err) {
+    throw new ConfigError(
+      `${label} build context cannot be read: ${dir} (${err.code || err.message})`,
+    );
+  }
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    let stat;
+    try {
+      stat = fs.lstatSync(fullPath);
+    } catch (err) {
+      throw new ConfigError(
+        `${label} build context entry cannot be inspected: ${fullPath} (${err.code || err.message})`,
+      );
+    }
+    if (stat.isSymbolicLink()) {
+      let target;
+      try {
+        target = fs.realpathSync(fullPath);
+      } catch {
+        throw new ConfigError(
+          `${label} build context contains a broken symbolic link: ${fullPath}`,
+        );
+      }
+      if (!isPathInside(realContext, target)) {
+        throw new ConfigError(
+          `${label} build context contains a symbolic link that escapes the context: ${fullPath}`,
+        );
+      }
+    } else if (stat.isDirectory()) {
+      assertContextNoEscapingSymlinks(fullPath, realContext, label);
+    } else if (!stat.isFile()) {
+      throw new ConfigError(
+        `${label} build context contains a nonregular file: ${fullPath}`,
+      );
+    }
+  }
+}
+
+export function extractDockerfileParentProfiles(content) {
+  const args = new Map();
+  const logicalLines = [];
+  let current = '';
+  for (const rawLine of String(content ?? '').split(/\r?\n/)) {
+    if (current.length === 0) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+    }
+    const withoutNewline = rawLine.replace(/\r$/, '');
+    if (withoutNewline.trimEnd().endsWith('\\')) {
+      current += `${withoutNewline.trimEnd().slice(0, -1)} `;
+      continue;
+    }
+    current += withoutNewline;
+    logicalLines.push(current);
+    current = '';
+  }
+  if (current.length > 0) logicalLines.push(current);
+
+  const profiles = new Set();
+  for (const line of logicalLines) {
+    const tokens = line.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    const instruction = tokens[0].toUpperCase();
+    if (instruction === 'ARG') {
+      for (const token of tokens.slice(1)) {
+        const equals = token.indexOf('=');
+        if (equals > 0) {
+          args.set(
+            token.slice(0, equals),
+            token.slice(equals + 1).replace(/^['"]|['"]$/g, ''),
+          );
+        } else if (!args.has(token)) {
+          args.set(token, '');
+        }
+      }
+      continue;
+    }
+    if (instruction !== 'FROM') continue;
+    let imageToken = tokens.slice(1).find((token) => !token.startsWith('--'));
+    if (!imageToken) continue;
+    imageToken = imageToken.replace(
+      /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
+      (match, braced, bare) => {
+        const key = braced || bare;
+        return args.has(key) ? args.get(key) : match;
+      },
+    );
+    const lower = imageToken.toLowerCase();
+    for (const name of BUILTIN_MEMBER_IMAGE_NAMES) {
+      const tag = MEMBER_IMAGE_PROFILES[name].tag.toLowerCase();
+      if (lower === tag || lower.startsWith(`${tag}@`)) profiles.add(name);
+    }
+  }
+  return [...profiles].sort();
+}
+
+export function customMemberImageTag(contextRelative, contentSha256) {
+  const digest = sha256(`${contextRelative}\0${contentSha256}`);
+  return `team-member:custom-${digest}`;
+}
+
+export function resolveCustomMemberDockerfile(repoRoot, rawPath, label = 'dockerfile') {
+  const where = label || 'dockerfile';
+  if (typeof rawPath !== 'string' || rawPath.trim().length === 0) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} must be a non-empty string when image: custom`,
+    );
+  }
+  const raw = rawPath.trim();
+  if (raw.includes('\0')) {
+    throw new ConfigError(`global_config.yaml: ${where} contains a NUL byte`);
+  }
+  if (path.isAbsolute(raw) || raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw)) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} must be relative to the factory home: ${rawPath}`,
+    );
+  }
+  const segments = raw.split(/[\\/]+/).filter((segment) => segment.length > 0);
+  if (segments.some((segment) => segment === '..')) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} must not contain "..": ${rawPath}`,
+    );
+  }
+  const cleaned = segments.filter((segment) => segment !== '.');
+  if (cleaned.length < 3 || cleaned[0] !== 'images') {
+    throw new ConfigError(
+      `global_config.yaml: ${where} must be a file in a dedicated subdirectory under images/: ${rawPath}`,
+    );
+  }
+  const contextName = cleaned[1];
+  if (!contextName || contextName === '.' || contextName === '..') {
+    throw new ConfigError(
+      `global_config.yaml: ${where} must be a file in a dedicated subdirectory under images/: ${rawPath}`,
+    );
+  }
+
+  const relDockerfile = cleaned.join('/');
+  const relContext = ['images', contextName].join('/');
+  const absPath = path.resolve(repoRoot, ...cleaned);
+  const imagesRoot = path.join(repoRoot, 'images');
+  const contextDir = path.join(imagesRoot, contextName);
+  if (!isPathInside(contextDir, absPath)) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} escapes its build context: ${rawPath}`,
+    );
+  }
+
+  let imagesStat;
+  try {
+    imagesStat = fs.statSync(imagesRoot);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      throw new ConfigError(`global_config.yaml: ${where} does not exist: ${absPath}`);
+    }
+    throw new ConfigError(
+      `global_config.yaml: ${where} cannot access images directory: ${imagesRoot} (${err.code || err.message})`,
+    );
+  }
+  if (!imagesStat.isDirectory()) {
+    throw new ConfigError(`global_config.yaml: ${where} images path is not a directory: ${imagesRoot}`);
+  }
+
+  let contextStat;
+  try {
+    contextStat = fs.statSync(contextDir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      throw new ConfigError(`global_config.yaml: ${where} does not exist: ${absPath}`);
+    }
+    throw new ConfigError(
+      `global_config.yaml: ${where} build context cannot be accessed: ${contextDir} (${err.code || err.message})`,
+    );
+  }
+  if (!contextStat.isDirectory()) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} build context is not a directory: ${contextDir}`,
+    );
+  }
+
+  const realRepoRoot = realpathOrConfigError(repoRoot, `global_config.yaml: ${where}`, 'factory home');
+  const realImagesRoot = realpathOrConfigError(imagesRoot, `global_config.yaml: ${where}`, 'images directory');
+  if (realImagesRoot !== path.join(realRepoRoot, 'images')) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} images directory escapes the factory home: ${imagesRoot}`,
+    );
+  }
+  const realContext = realpathOrConfigError(contextDir, `global_config.yaml: ${where}`, 'build context');
+  if (!isPathInside(realImagesRoot, realContext)) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} build context escapes images/: ${contextDir}`,
+    );
+  }
+
+  let dockerfileLstat;
+  try {
+    dockerfileLstat = fs.lstatSync(absPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      throw new ConfigError(`global_config.yaml: ${where} does not exist: ${absPath}`);
+    }
+    throw new ConfigError(
+      `global_config.yaml: ${where} cannot be inspected: ${absPath} (${err.code || err.message})`,
+    );
+  }
+  if (dockerfileLstat.isDirectory()) {
+    throw new ConfigError(`global_config.yaml: ${where} must be a regular file: ${absPath}`);
+  }
+  const realDockerfile = realpathOrConfigError(absPath, `global_config.yaml: ${where}`, 'dockerfile');
+  if (!isPathInside(realContext, realDockerfile)) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} escapes its build context after resolving symbolic links: ${rawPath}`,
+    );
+  }
+  let dockerfileStat;
+  try {
+    dockerfileStat = fs.statSync(absPath);
+  } catch (err) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} cannot be inspected: ${absPath} (${err.code || err.message})`,
+    );
+  }
+  if (!dockerfileStat.isFile()) {
+    throw new ConfigError(`global_config.yaml: ${where} must be a regular file: ${absPath}`);
+  }
+
+  assertContextNoEscapingSymlinks(contextDir, realContext, `global_config.yaml: ${where}`);
+
+  let content;
+  try {
+    content = fs.readFileSync(absPath, 'utf8');
+  } catch (err) {
+    throw new ConfigError(
+      `global_config.yaml: ${where} cannot be read: ${absPath} (${err.code || err.message})`,
+    );
+  }
+  const contentSha256 = sha256(content);
+  return {
+    dockerfile: relDockerfile,
+    dockerfileAbs: absPath,
+    contextDir,
+    contextRelative: relContext,
+    contentSha256,
+    tag: customMemberImageTag(relContext, contentSha256),
+    parentProfiles: extractDockerfileParentProfiles(content),
+  };
 }
 
 function stableStringify(value) {
@@ -319,6 +748,37 @@ export function loadAndValidateInputs(repoRoot) {
       spec.instruction_file,
       `${prefix}.instruction_file`,
     );
+    const imageProfile = resolveMemberImageProfile(spec.image, `${prefix}.image`);
+    const hasDockerfile = spec.dockerfile !== undefined;
+    if (imageProfile.name === CUSTOM_MEMBER_IMAGE_PROFILE) {
+      if (!hasDockerfile) {
+        throw new ConfigError(
+          `global_config.yaml: ${prefix}.dockerfile is required when ${prefix}.image is custom`,
+        );
+      }
+    } else if (hasDockerfile) {
+      throw new ConfigError(
+        `global_config.yaml: ${prefix}.dockerfile is only allowed when ${prefix}.image is custom`,
+      );
+    }
+    const customImage =
+      imageProfile.name === CUSTOM_MEMBER_IMAGE_PROFILE
+        ? resolveCustomMemberDockerfile(repoRoot, spec.dockerfile, `${prefix}.dockerfile`)
+        : null;
+    const dockerAccess = resolveMemberDockerAccess(
+      spec.docker_access,
+      `${prefix}.docker_access`,
+    );
+    const resources = resolveResourceLimits(spec.resources, `${prefix}.resources`);
+    const dockerResources = resolveResourceLimits(
+      spec.docker_resources,
+      `${prefix}.docker_resources`,
+    );
+    if (dockerAccess !== 'isolated' && spec.docker_resources !== undefined) {
+      throw new ConfigError(
+        `global_config.yaml: ${prefix}.docker_resources is only allowed when ${prefix}.docker_access is isolated`,
+      );
+    }
     const instructionAbs = resolveRelativeFile(
       repoRoot,
       instructionFile,
@@ -363,9 +823,11 @@ export function loadAndValidateInputs(repoRoot) {
     const envMap = {
       PROVIDER: provider,
       MODEL: model,
+      MEMBER_ROUTE: route,
       PROVIDER_API_KEY: env.providerApiKey,
       API_TOKEN: env.memberApiToken,
       PLAYWRIGHT: playwright ? '1' : '0',
+      DOCKER_ACCESS: dockerAccess,
       INSTRUCTION_FILE: '/var/ok.md',
       PROJECT_FILE: '/var/project.md',
       TASKS_GUIDE_FILE: '/var/how_to_work_with_tasks.md',
@@ -373,6 +835,7 @@ export function loadAndValidateInputs(repoRoot) {
       TASKS_GUIDE_SEED_FILE: '/seed/how_to_work_with_tasks.md',
       GIT_ACCESS: gitAccess ? '1' : '0',
     };
+    if (dockerAccess === 'isolated') envMap.DOCKER_HOST = MEMBER_DOCKER_HOST;
     if (gitRepo !== undefined) envMap.GIT_REPO = gitRepo;
     if (gitSshKey !== undefined) envMap.GIT_SSH_KEY = gitSshKey;
     if (gitKeyFileAbs !== undefined) envMap.GIT_SSH_KEY_FILE = '/var/git-ssh-key';
@@ -380,6 +843,11 @@ export function loadAndValidateInputs(repoRoot) {
     const name = `factory-${route}`;
     const workspaceDir = path.join(repoRoot, 'members', route, 'workspace');
     const dataDir = path.join(repoRoot, 'members', route, 'data');
+    const dockerEngineDir = path.join(repoRoot, 'members', route, 'docker-engine');
+    const dockerSocketDir = path.join(repoRoot, 'members', route, 'docker-socket');
+    const dockerEnabled = dockerAccess === 'isolated';
+    const dockerCompanionName = dockerEnabled ? dockerCompanionNameForRoute(route) : null;
+    const dockerNetwork = dockerEnabled ? dockerRouteNetworkForRoute(route) : null;
 
     const mounts = [
       { type: 'bind', source: workspaceDir, target: '/workspace', mode: 'rw' },
@@ -415,11 +883,36 @@ export function loadAndValidateInputs(repoRoot) {
         contentSha256: gitKeyFileDigest,
       });
     }
+    if (dockerEnabled) {
+      mounts.push({
+        type: 'bind',
+        source: dockerSocketDir,
+        target: MEMBER_DOCKER_SOCKET_DIR,
+        mode: 'rw',
+      });
+    }
 
     members.push({
       route,
       name,
       model,
+      memberRoute: route,
+      resources,
+      dockerResources,
+      image: imageProfile.name,
+      imageProfile: imageProfile.name,
+      imageTag: customImage ? customImage.tag : imageProfile.tag,
+      imageRuntimeBase: customImage ? null : imageProfile.runtimeImage,
+      imageKey: customImage ? `custom:${customImage.tag}` : imageProfile.name,
+      ...(customImage
+        ? {
+            dockerfile: customImage.dockerfile,
+            dockerfileAbs: customImage.dockerfileAbs,
+            contextDir: customImage.contextDir,
+            dockerfileSha256: customImage.contentSha256,
+            customParentProfiles: customImage.parentProfiles,
+          }
+        : {}),
       instructionFile,
       instructionAbs,
       instructionSha256: instruction.digest,
@@ -428,6 +921,13 @@ export function loadAndValidateInputs(repoRoot) {
       tasksGuidePath: tasksGuide.guidePath,
       tasksGuideSha256: tasksGuide.digest,
       playwright,
+      dockerAccess,
+      dockerEnabled,
+      dockerHost: dockerEnabled ? MEMBER_DOCKER_HOST : null,
+      dockerCompanionName,
+      dockerNetwork,
+      dockerEngineDir,
+      dockerSocketDir,
       gitAccess,
       gitRepo,
       gitSshKey,
@@ -476,14 +976,52 @@ export function configureReview(inputs) {
 }
 
 export function computeMemberSpecHash(member, imageId) {
+  const requestedProfile =
+    member.imageProfile ?? member.image ?? DEFAULT_MEMBER_IMAGE_PROFILE;
+  const profile = isSupportedMemberImageName(requestedProfile)
+    ? MEMBER_IMAGE_PROFILES[requestedProfile]
+    : MEMBER_IMAGE_PROFILES[DEFAULT_MEMBER_IMAGE_PROFILE];
   const payload = {
     kind: 'member',
     name: member.name,
     route: member.route,
     imageId,
+    imageProfile: profile.name,
+    imageTag:
+      member.imageTag ??
+      profile.tag ??
+      (profile.name === CUSTOM_MEMBER_IMAGE_PROFILE ? member.imageTag : null),
     projectSha256: member.projectSha256,
+    dockerAccess: member.dockerAccess ?? DEFAULT_MEMBER_DOCKER_ACCESS,
+    resources: member.resources ?? null,
+    dockerNetwork: member.dockerNetwork ?? null,
     env: member.env,
     mounts: member.mounts,
+  };
+  return sha256(stableStringify(payload));
+}
+
+export function computeDockerCompanionSpecHash({ member, imageId, imageTag }) {
+  const payload = {
+    kind: 'docker-companion',
+    name: member.dockerCompanionName,
+    route: member.route,
+    network: member.dockerNetwork,
+    networkAlias: 'docker',
+    imageId,
+    imageTag,
+    workspaceDir: member.workspaceDir,
+    engineDir: member.dockerEngineDir,
+    socketDir: member.dockerSocketDir,
+    socketPath: MEMBER_DOCKER_SOCKET_PATH,
+    daemonLabels: {
+      'factory.managed': 'true',
+      'factory.role': 'docker',
+      'factory.route': member.route,
+    },
+    dockerResources: member.dockerResources ?? null,
+    privileged: true,
+    tcpListener: false,
   };
   return sha256(stableStringify(payload));
 }

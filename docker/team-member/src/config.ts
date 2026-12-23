@@ -2,11 +2,16 @@ import path from "node:path";
 import { format } from "node:util";
 
 export interface AppConfig {
+  memberRoute: string | null;
   provider: string | null;
   model: string | null;
   providerApiKey: string | null;
   playwright: boolean;
   playwrightBrowsersPath: string;
+  dockerAccess: string;
+  dockerHost: string | null;
+  dockerEnvironmentTimeoutMs: number;
+  dockerEnvironmentRefreshMs: number;
   gitAccess: boolean;
   gitSshKey: string | null;
   gitSshKeyFile: string | null;
@@ -46,6 +51,20 @@ function parseFlag(env: Env, name: string, defaultValue: boolean): boolean {
   throw new Error(`${name} must be "0" or "1" (got ${JSON.stringify(value)})`);
 }
 
+function parsePositiveMs(env: Env, name: string, fallback: number): number {
+  const raw = envValue(env, name);
+  if (raw === null) return fallback;
+  const value = raw.trim();
+  if (!/^\d+$/.test(value)) {
+    throw new Error(`${name} must be a positive integer number of milliseconds (got ${JSON.stringify(value)})`);
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new Error(`${name} must be a positive integer number of milliseconds (got ${JSON.stringify(value)})`);
+  }
+  return parsed;
+}
+
 function parsePort(env: Env): number {
   const raw = envValue(env, "PORT");
   if (raw === null) return 8080;
@@ -69,6 +88,13 @@ export function loadConfig(env: Env = process.env): AppConfig {
 
   const playwright = parseFlag(env, "PLAYWRIGHT", false);
   const gitAccess = parseFlag(env, "GIT_ACCESS", false);
+  const dockerAccessRaw = envValue(env, "DOCKER_ACCESS")?.trim() || "disabled";
+  if (dockerAccessRaw !== "disabled" && dockerAccessRaw !== "isolated") {
+    throw new Error(`DOCKER_ACCESS must be "disabled" or "isolated" (got ${JSON.stringify(dockerAccessRaw)})`);
+  }
+  const dockerHost = envValue(env, "DOCKER_HOST")?.trim() || null;
+  const dockerEnvironmentTimeoutMs = parsePositiveMs(env, "DOCKER_ENVIRONMENT_TIMEOUT_MS", 3000);
+  const dockerEnvironmentRefreshMs = parsePositiveMs(env, "DOCKER_ENVIRONMENT_REFRESH_MS", 10000);
 
   const provider = envValue(env, "PROVIDER")?.trim() || null;
   const model = envValue(env, "MODEL")?.trim() || null;
@@ -77,11 +103,16 @@ export function loadConfig(env: Env = process.env): AppConfig {
   const apiToken = apiTokenRaw !== null && apiTokenRaw.trim() !== "" ? apiTokenRaw : null;
 
   return {
+    memberRoute: envValue(env, "MEMBER_ROUTE")?.trim() || null,
     provider,
     model,
     providerApiKey: providerApiKey !== null && providerApiKey.trim() !== "" ? providerApiKey : null,
     playwright,
     playwrightBrowsersPath,
+    dockerAccess: dockerAccessRaw,
+    dockerHost,
+    dockerEnvironmentTimeoutMs,
+    dockerEnvironmentRefreshMs,
     gitAccess,
     gitSshKey: envValue(env, "GIT_SSH_KEY"),
     gitSshKeyFile: envValue(env, "GIT_SSH_KEY_FILE")?.trim() || null,
@@ -105,9 +136,14 @@ export function redactSecrets(input: string, config?: Partial<AppConfig>): strin
     config?.apiToken,
     config?.providerApiKey,
     config?.gitSshKey,
+    config?.lessonReviewHash,
+    config?.gitRepo,
     process.env.API_TOKEN,
+    process.env.MEMBER_API_TOKEN,
     process.env.PROVIDER_API_KEY,
     process.env.GIT_SSH_KEY,
+    process.env.LESSON_REVIEW_HASH,
+    process.env.LESSON_REVIEW_KEY,
   ];
   for (const secret of secrets) {
     if (typeof secret === "string" && secret.length > 0) {

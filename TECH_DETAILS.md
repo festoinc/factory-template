@@ -30,10 +30,16 @@ Manager Pi session (cwd = project root)
 
 factory-<route> (one container per member)
   Pi agent + SQLite task store + REST API, own /workspace and /data
+  └─ when docker_access: isolated: factory-docker_<route> (privileged DinD)
+     own /var/lib/docker and per-route unix socket, shared /workspace only,
+     attached to a dedicated route network with alias "docker"
 ```
 
 All containers share the `factory-net` Docker network. Only nginx publishes a host
 port (`127.0.0.1:9000`); members and UI are reachable only through the gateway.
+Members with `docker_access: isolated` also attach to their own route network; their
+Docker companion is never attached to `factory-net` and publishes no outer host
+ports.
 
 ## Layout
 
@@ -84,6 +90,16 @@ from the project root.
 
 - Base: Node 24 image with Pi agent (`@earendil-works/pi-coding-agent` pinned),
   SQLite via Node's built-in `node:sqlite`, bash, ripgrep, jq, curl, git, openssh.
+  Per-member image profiles: `default` uses `node:24-bookworm-slim`
+  (`team-member:local`); `debian-full` uses `node:24-bookworm`
+  (`team-member:debian-full`); `custom` builds an administrator recipe from
+  `images/<name>/` extending either built-in profile. The built-in profiles share
+  the same compiler stage, entrypoint and health check and stay lightweight when
+  Playwright is disabled: Chromium system libraries are installed by the
+  entrypoint only for `PLAYWRIGHT=1`, including when a preserved `/data` browser
+  cache is reused after a profile change. All built-in profiles include the Docker
+  CLI (`27.5.1`), Buildx (`0.19.0`) and Compose plugin (`2.32.4`); Docker daemon
+  access is granted separately through `docker_access`.
 - Each container runs a small REST API wrapper and a single-task worker backed by
   `/data/state.db`.
 - Persistent paths:
@@ -95,6 +111,13 @@ from the project root.
   - `GET /health` (unauthenticated liveness)
   - `GET /api/v1/lessons` and `POST /api/v1/lessons/:id/review` (review also requires a UI credential)
   - `GET /api/v1/status`
+  - `GET /api/v1/environment`, `GET /api/v1/containers`,
+    `GET /api/v1/containers/:id/logs?tail=100` (read-only dedicated-engine
+    views, bearer authenticated; disabled access returns a disabled state;
+    bounded timeouts/refresh; container IDs must be 12-64 lowercase hex and
+    tail is 1-500, default 100; log output is bounded to 64 KiB, redacted and
+    treated as untrusted text; no raw inspect data, environment variables,
+    arbitrary Docker/shell commands or dashboard Docker socket access)
   - `POST /api/v1/tasks`, `GET /api/v1/tasks`, `GET /api/v1/tasks/:id`,
     `GET /api/v1/tasks/:id/wait`, `POST /api/v1/tasks/:id/cancel`
   - `GET|PUT /api/v1/files/agents-md`, `GET|PUT /api/v1/files/project-md`,
@@ -135,7 +158,10 @@ from the project root.
   `PROJECT.md`/`how_to_work_with_tasks.md` are read at task runtime from `/var/...`.
 - Optional per member: `PLAYWRIGHT=1` installs Chromium into `/data/playwright` on
   first start; `GIT_ACCESS=1` configures SSH/repo access, otherwise git is denied by
-  a PATH shim. Full env/API reference: `docker/team-member/README.md`.
+  a PATH shim; `DOCKER_ACCESS=isolated` with explicit
+  `DOCKER_HOST=unix:///run/factory-docker/docker.sock` explains the dedicated
+  engine in the member system prompt and mounts only the route socket directory.
+  Full env/API reference: `docker/team-member/README.md`.
 
 ### Installer (`install.sh`, `tools/install/`)
 
@@ -165,24 +191,97 @@ Validation runs before Docker changes:
   hash.
 - `.factory/global_config.yaml` requires global `provider` and at least one member.
   Member keys are route names matching `^[a-z0-9][a-z0-9-]*$`; `nginx` is reserved.
-  Supported member keys: `model`, `instruction_file`, `playwright`, `git_access`,
-  `git_repo`, `git_ssh_key`, `git_ssh_key_file`. Unknown/extra keys are rejected.
-  Relative paths resolve against the factory home (`.factory/`); instruction/key files
-  must be regular files.
+  Supported member keys: `model`, `instruction_file`, `image`, `dockerfile`,
+  `docker_access`, `resources`, `docker_resources`, `playwright`, `git_access`,
+  `git_repo`, `git_ssh_key`, `git_ssh_key_file`.
+  `image` is optional: omitted or `default` selects
+  `node:24-bookworm-slim` / `team-member:local`, `debian-full` selects
+  `node:24-bookworm` / `team-member:debian-full`, and `custom` requires
+  `dockerfile`. Profile matching accepts only explicitly supported own names
+  (inherited names such as `constructor`, `toString`, `__proto__` are rejected);
+  unknown values fail validation with the member path before Docker changes.
+  `docker_access` is optional: omitted or `disabled` starts no companion;
+  `isolated` provisions a dedicated engine companion. Other values, including the
+  future `vm`, fail validation with the member path.
+  `resources` and `docker_resources` are optional mappings containing only positive
+  `cpus` and/or positive size `memory` (`4g`, `512m`, or positive bytes); each key
+  is independent. Unknown keys, invalid values and `docker_resources` on a member
+  without `docker_access: isolated` are rejected with the member path. They map to
+  outer container `--cpus`/`--memory` flags and are included in member/companion spec
+  hashes so limit changes reconcile only the affected runtime.
+  `dockerfile` is rejected unless `image: custom`; it must be a relative regular
+  file inside a dedicated context directory under `images/<name>/` (absolute paths,
+  traversal, and symlink escapes are rejected; secrets, member state and the project
+  root stay outside the context). Custom recipes may extend either built-in parent;
+  required local parents are prepared first, and each distinct recipe+context builds
+  once under a stable collision-resistant `team-member:custom-<hash>` tag using
+  Docker cache and its resulting image ID. Before replacing members, custom images
+  are preflighted for the factory ENTRYPOINT executable (the actual first entrypoint
+  element must be `/usr/local/bin/docker-entrypoint.sh`, not merely a basename match
+  or an argument to another command), Docker HEALTHCHECK on `/health`,
+  root-compatible USER, Node 24, Pi and required `/app` runtime files via inspect
+  metadata plus a `docker run --rm --network none` probe with no credentials or host
+  mounts. The administrator owns recipe/context trust; custom images receive member
+  credentials at runtime and compatibility checks cannot establish trustworthiness.
+  Unknown/extra keys are rejected. Relative paths resolve against the factory home
+  (`.factory/`); instruction/key files must be regular files. Standard profiles do
+  not require an `images/` directory.
 
 Reconciliation is idempotent:
 
 - One container `factory-<route>` per member on `factory-net`, no host ports.
+- The installer resolves each distinct member image profile once (explicit
+  `RUNTIME_IMAGE` build arg, local tag and image ID) and each distinct custom recipe
+  and context once before replacing any member; built-in parent images are prepared
+  first. Mixed-profile/custom teams build each required image once; custom images
+  pass compatibility preflight before any member is removed or recreated, so a build
+  or preflight failure leaves running members in place. Docker client tooling is a
+  separate optional `INSTALL_DOCKER` layer: profiles used by at least one
+  `docker_access: isolated` member (including custom-image parents) build with
+  `INSTALL_DOCKER=1`; profiles used only by ordinary members omit the downloads and
+  architecture check entirely. Members sharing a profile with different access
+  settings share the one enabled build; access still comes only from the route
+  socket/env. Every enabled image is probed without credentials, mounts or network
+  for working `docker --version`, `docker buildx version` and `docker compose
+  version` before any running member is replaced.
 - `.factory/members/<route>/{workspace,data}` are created if missing and preserved.
 - Containers are labeled `factory.managed=true`; members have `factory.role=member`
-  and `factory.route=<route>`; UI `factory.role=ui`; nginx `factory.role=nginx`.
-  Config/image/`PROJECT.md`/`how_to_work_with_tasks.md`/instruction hashes determine
-  whether a container is kept, started, or recreated. Removed members have stale
-  containers removed while their data dirs are kept.
+  and `factory.route=<route>` plus `factory.image=<id>`,
+  `factory.image-profile=<profile>` and `factory.image-tag=<tag>`; UI
+  `factory.role=ui`; nginx `factory.role=nginx`. Config/image profile/image
+  ID/`PROJECT.md`/`how_to_work_with_tasks.md`/instruction hashes determine whether a
+  container is kept, started, or recreated (preserving workspace, data, roles and
+  lessons); changing one custom recipe rebuilds its image and updates only members
+  using that changed image, while standard profiles and unchanged recipes stay
+  running. Removed members have stale containers removed while their data dirs are
+  kept.
+- For each `docker_access: isolated` member the installer preflights container,
+  member and route-network name ownership plus the required
+  `docker:27.5.1-dind` image, creates `.factory/members/<route>/{docker-engine,docker-socket}`
+  separately from member `/data`, ensures a labeled route network, starts/reuses one
+  versioned privileged companion `factory-docker_<route>` with alias `docker`, and
+  waits for a bounded `docker info` readiness probe over the route socket before
+  creating the member. Each readiness subprocess receives a timeout bounded by the
+  remaining deadline (so a hung `docker exec` probe cannot exceed it). The companion
+  gets outer `--cpus`/`--memory` flags from `docker_resources` and passes route-specific
+  daemon labels to `dockerd` (`--label=factory.managed=true`,
+  `--label=factory.role=docker`, `--label=factory.route=<route>`). Members stay on
+  `factory-net`, connect to the route network (reconciliation repairs a missing route
+  network attachment after an interrupted connect), receive member `--cpus`/`--memory`
+  flags from `resources`, `MEMBER_ROUTE`, `DOCKER_HOST=unix:///run/factory-docker/docker.sock`
+  and only the route socket mount. Workers are stopped before their companion is
+  stopped/replaced. Disabled or removed routes are reconciled by stopping the worker
+  and removing only their companion, route network and socket while keeping
+  data/engine directories and leaving other routes untouched. Companion spec hashes
+  include image ID, mounts, network, socket and `docker_resources` so reruns are
+  idempotent and image/config/limit changes recreate only the affected companion.
 - A sanitized UI snapshot is written under `.factory/ui-data/` (install-time flow,
-  factory `PROJECT.md`, sanitized member settings without git keys). Member documents
-  on the Members page are fetched live from member APIs through the UI backend, not
-  from the snapshot.
+  factory `PROJECT.md`, sanitized member settings without git keys). Member config in
+  the snapshot carries image profile, `docker_access`, `playwright`, Git capability
+  metadata and optional `resources`/`docker_resources` limits; it never includes
+  Dockerfile contents/paths, Docker host/socket paths, SSH keys or credentials.
+  Member documents, live environment/engine status and on-demand container/log views
+  on the Members page are fetched through the UI backend, not from the snapshot.
 - `.factory/members-map.yaml` and `.factory/nginx/members.conf` are written atomically.
 - `factory-ui` is started before nginx reload so Docker DNS resolves it.
 - Install verifies Docker health, `/health` and authenticated `/status` through nginx
@@ -234,31 +333,96 @@ Reconciliation is idempotent:
     states, and a per-container description. Pressing **Refresh** increments a
     refresh token so open viewers reload live content; closed viewers fetch fresh
     content on next open.
+  - **Members environment** (inside each member card): shows static image profile
+    (for example `Debian Full`), Docker capability/state (`Disabled` or
+    `Isolated · Starting/Ready/Unavailable/Stale`), live running-container count,
+    total container count and aggregate workload memory/CPU across all running
+    containers in that member's dedicated engine. Workload limits are shown only
+    when `docker_resources` specifies them and both values are explicitly labelled
+    aggregate. Unknown usage is shown as `Unknown`. Compact responsive details stack
+    on small screens. **View containers** loads a read-only container list on
+    demand (name, short ID, state, status, max 100 displayed, no raw inspect or
+    environment variables); **View logs** loads a bounded redacted tail (default
+    100 lines, selectable up to 500, max 64 KiB) for a validated container ID on
+    the selected member. Logs are rendered as escaped plain text in a `<pre>`
+    block, never as HTML/Markdown, with a visible warning that project logs may
+    contain sensitive application data. Load failures/timeouts are confined to the
+    Docker panel and leave health, current tasks, queue data, documents and lessons
+    usable. Image editing, workload controls and VM support remain outside this
+    phase.
 - Backend endpoints (read-only): `GET /health`, `GET /api/ui/config`,
   `GET /api/ui/status`, `GET /api/ui/members/:route/agents`,
-  `GET /api/ui/members/:route/project`, `GET /api/ui/members/:route/tasks-guide`.
+  `GET /api/ui/members/:route/project`, `GET /api/ui/members/:route/tasks-guide`,
+  `GET /api/ui/members/:route/environment`,
+  `GET /api/ui/members/:route/containers`, and
+  `GET /api/ui/members/:route/containers/:id/logs?tail=100`.
   The document endpoints fetch live `GET /v1/<route>/files/...` from the member
   through nginx with backend-only `MEMBER_API_TOKEN`, a bounded timeout, and JSON
   error mapping (`404` unknown route/missing doc, `502` upstream unavailable,
   `504` timeout) with no snapshot fallback and no token/secret leakage.
+  Environment/container/log endpoints are route-checked against the snapshot and
+  proxy to authenticated member APIs `/v1/<route>/environment`,
+  `/v1/<route>/containers` and `/v1/<route>/containers/:id/logs` with the same
+  bounded timeout/error mapping; container IDs must be 12-64 lowercase hex, tail
+  must be 1-500 (default 100), and known UI/member secrets are redacted again in
+  proxied log content. The browser never receives the member token, Docker socket
+  or arbitrary Docker command interface.
 - Status poller: immediate poll at startup (with retry while nginx starts), then every
   60s (default; `UI_POLL_INTERVAL_MS` env can override) without overlapping polls.
   Calls members through nginx with `Authorization: Bearer $MEMBER_API_TOKEN` and a
-  5s timeout; caches results. Browser polls `/api/ui/status` every 60s plus manual
-  refresh.
+  5s timeout; caches results. Health/status and (for isolated members only)
+  `/environment` are fetched in parallel with independent normalization so a slow
+  or failed engine query never replaces member health; a previously successful
+  environment result is retained as `stale` after a failed refresh, and disabled
+  members make no environment request. Browser polls `/api/ui/status` every 60s
+  plus manual refresh.
 - Static UI data is a deployment snapshot: editing `.factory/flow.yaml`,
   `.factory/PROJECT.md`, `.factory/global_config.yaml`, or role instructions does
   **not** update the UI snapshot (config/Flow page) live; rerun
   `.factory/install.sh` to regenerate `.factory/ui-data` and recreate `factory-ui`
-  if its snapshot or image changed. Member statuses poll live and member documents
-  load live per member via the document endpoints; per-member document API edits are
-  visible on Refresh without redeploying.
+  if its snapshot or image changed. Image profile, Docker access capability,
+  configured resource/workload limits, Playwright/Git flags and member route are
+  static snapshot values. Member health/status, task/queue data, Docker engine
+  state, container counts, aggregate workload memory/CPU and the on-demand
+  container/log details refresh live from member APIs (environment collection is
+  cached briefly in the member; status polls every 60s; container list and log
+  tails are fetched when requested). Member documents load live per member via the
+  document endpoints; per-member document API edits are visible on Refresh without
+  redeploying.
 - Installer verifies UI health by checking unauthenticated `/ui/` and
   `/api/ui/config` return 401 and Basic-auth requests return 200; `/health` remains
   unauthenticated for Docker healthchecks.
 - UI login uses HTTP Basic auth. Only lesson reviews can change state through the UI. No
   `.env`, provider key, `MEMBER_API_TOKEN`, `UI_PASS`, or git keys are mounted into
   the snapshot or returned to the browser.
+
+### Member environment views and privacy
+
+- Docker state labels: `disabled` (no `docker_access: isolated` grant; no member API
+  engine query), `starting` (socket missing or daemon not yet ready/reachable),
+  `ready` (identity verified and read-only query succeeded), `unavailable`
+  (identity mismatch, query failure or timeout) and `stale` (last successful
+  environment data retained after a later failed refresh). The member engine label
+  identity (`factory.managed=true`, `factory.role=docker`,
+  `factory.route=<route>`) must verify before any environment/container/log query.
+- Member environment API uses asynchronous, timeout-bounded read-only Docker
+  commands (`info`, `ps`, `stats --no-stream`, `logs --tail`) against only the
+  configured route Unix socket; there is no `inspect`, env dump, shell, arbitrary
+  Docker command, container start/stop/exec, or destructive/prune operation. The
+  member caches successful summaries for `DOCKER_ENVIRONMENT_REFRESH_MS` (default
+  10s) with a per-query deadline `DOCKER_ENVIRONMENT_TIMEOUT_MS` (default 3s).
+  Workload memory is the sum of running containers' memory usage bytes and CPU
+  cores are the sum of their CPU percentages / 100; limits come from snapshot
+  `docker_resources` and are omitted when unset.
+- Log output is untrusted text: the member redacts its configured secrets (API
+  token, provider key, Git key, review hash and known environment secrets), strips
+  control characters/NUL, truncates to the last 64 KiB and returns JSON; the UI
+  proxy validates container IDs/route/tail and redacts its own known secrets again.
+  The frontend renders the result only as React text inside a `<pre>` element (never
+  `dangerouslySetInnerHTML`, HTML or Markdown) and warns that project logs may
+  contain sensitive application data. Raw inspect data, container environment
+  variables, Dockerfile contents, host paths and Docker sockets are never returned
+  to the dashboard.
 
 ### Lesson review
 
@@ -317,7 +481,121 @@ instructions through the document API preserves the generated critical section.
   Member-specific duties stay in role instruction files; workflow stays in
   `.factory/flow.yaml`; secrets stay in `.factory/.env`.
 - `.factory/members-map.yaml` (generated): gateway base URL, `auth_env`, member route
-  → docker name/base path/instruction file/model/playwright metadata.
+  → docker name/base path/instruction file/model/image profile (`default`,
+  `debian-full`, or `custom`)/`docker_access` (`disabled` or `isolated`)/playwright
+  metadata. The sanitized UI snapshot carries the same profile name and never
+  includes Dockerfile contents, host Dockerfile paths, or credentials.
+
+## Dedicated Docker engines (`docker_access`)
+
+- Optional per-member `docker_access: isolated` grants a trusted QA member its own
+  Docker engine. `disabled` is the default; validation accepts only `disabled` and
+  `isolated` and rejects other values such as `vm`.
+- Each enabled route gets one companion `factory-docker_<route>` (underscore makes
+  the name collision-safe against `factory-<route>` member names), labeled
+  `factory.managed=true`, `factory.role=docker`, `factory.route=<route>`,
+  `factory.spec-hash`, `factory.image` and `factory.image-tag`. It runs the
+  versioned image `docker:27.5.1-dind` with `dockerd --host=unix:///run/factory-docker/docker.sock`,
+  a separate engine data directory mounted at `/var/lib/docker`, and no TCP
+  listener (`--host` is Unix-only, no 2375/2376). It has no outer host ports and is
+  attached only to the route network `factory-docker-net_<route>` with network
+  alias `docker`.
+- The companion mounts only the member workspace at `/workspace` (same host
+  `members/<route>/workspace` source as the member), its own engine data and the
+  route socket directory. Member `/data`, role/seed mounts, `.env`, API keys and SSH
+  keys are never mounted into it. Members receive only the route socket directory at
+  `/run/factory-docker` and explicit
+  `DOCKER_HOST=unix:///run/factory-docker/docker.sock`; they are never privileged
+  and never mount the host Docker socket.
+- Members stay on `factory-net` and are also connected to their route network. A
+  Compose project publishing port 3000 inside the dedicated engine is reachable at
+  `http://docker:3000` from that member. Bind-mount project files from `/workspace`
+  so paths resolve identically in both containers. Provide project-specific
+  environment values from files/variables in the workspace; do not put member
+  secrets in Compose interpolation or image build arguments.
+- Resource limits are optional and independent: `resources` applies `--cpus` and
+  `--memory` to the member; `docker_resources` applies them to the companion and is
+  rejected when Docker access is disabled. Outer limits are enforced by the host
+  Docker daemon. Inside the engine, nested workloads must request their own limits
+  (for example Compose `deploy.resources.limits` or `docker run --cpus --memory`);
+  verify on the target host with outer `docker inspect --format
+  '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}'`, inner `docker inspect` for
+  nested workloads, and `docker stats` comparing nested aggregate use with the
+  companion limit. The companion limit bounds all nested workloads and builds on
+  that route.
+- Task lifecycle and cleanup: the worker assigns a valid unique Compose project name
+  (`factory-<route>-<task-id>`) per task and injects `COMPOSE_PROJECT_NAME`, plus
+  `DOCKER_HOST` for isolated members, into the Pi `bash` tool's spawn environment;
+  `DOCKER_CONTEXT` is stripped from task shells and from internal lifecycle Docker
+  CLI environments so the private route socket cannot be overridden by a host/context
+  setting. Provider/API/Git-key/review variables (and secret-like env names) are
+  stripped from the task shell while the member server process keeps its own
+  model/Git credentials and Git configuration. Before claiming work the worker
+  verifies the inner daemon identity on the expected Unix socket using
+  `docker info --format '{{.ServerVersion}}|{{json .Labels}}'`: `.Labels` is a JSON
+  string array (for example `["factory.managed=true","factory.role=docker","factory.route=<route>"]`),
+  and exact `factory.managed=true`, `factory.role=docker` and `factory.route=<route>`
+  values are required. Missing, object-shaped, malformed, conflicting or mismatched
+  labels fail verification before any destructive cleanup command runs; a missing
+  socket, wrong route, timed-out/unready daemon or cleanup failure blocks new work
+  and is logged. After
+  success, failure, cancellation, shutdown or crash restart it collects bounded
+  redacted failure diagnostics (container status plus log tails) before removing all
+  containers (`docker rm -f -v`), volumes and non-builtin networks inside that
+  dedicated engine. Since the engine is per-route and disposable, this also removes
+  standalone containers and overridden Compose project names while preserving
+  `/workspace`, `/data`, images and build cache; no host-wide or daemon-wide prune is
+  ever issued. Cleanup failures are surfaced in logs and task error text; cancelled
+  tasks remain `cancelled` and interrupted tasks remain `interrupted` with the
+  cleanup error attached, and successful tasks become `failed` if their cleanup fails.
+  Crash recovery runs the same verification/cleanup startup step before accepting
+  queued work.
+- **Trust boundary:** only the companion requires privileged mode. A dedicated
+  daemon separates project resources, sockets and engine data between routes, but it
+  shares the host kernel and **cannot safely contain hostile workloads**. This mode
+  is for trusted local projects on trusted hosts only; enable it only with explicit
+  operator approval and never expose it to untrusted Compose files or images.
+- Installer preflight checks member/companion/route-network name ownership and the
+  required companion image before mutations. Startup waits for a bounded readiness
+  probe (`FACTORY_INSTALL_DOCKER_READY_TIMEOUT_MS`, default 60s) that runs
+  `docker info --format '{{.ServerVersion}}'` over the route socket; both the
+  container inspect and exec probes are bounded by the remaining deadline (a hung
+  probe cannot exceed it). Failures stop installation before relying on the engine.
+  Smoke-test inner identity verification uses the same string-array `.Labels` shape
+  and refuses destructive inner cleanup when the engine identity is unverified. Reconciling an unchanged route is idempotent; disabling or removing a
+  route cleans up only its companion, route network and socket and preserves its
+  engine data directory. Ordinary members without `docker_access: isolated` start
+  with no companion, route network or socket.
+
+Local verification procedure:
+
+```bash
+# Fast unit/config/fixture tests (no Docker daemon or privileged container needed)
+node --test tools/install/*.test.mjs
+(cd docker/team-member && npm run build && npm test)
+(cd ui && npm test && npm run build)
+
+# Optional disposable privileged smoke test: requires explicit operator approval.
+# Builds only temporary names/networks/containers, exercises a two-service Compose
+# project with a bind mount and HTTP via http://docker:3000, checks daemon identity,
+# CPU/memory limits (outer companion and nested workload), stale/standalone/overridden
+# workload cleanup, image/build-cache retention, and two consecutive tasks publishing
+# port 3000 without collisions. Cleans up its own resources. Never run it on a shared
+# installation without approval.
+docker build --build-arg INSTALL_DOCKER=1 -t team-member:local docker/team-member
+FACTORY_DOCKER_SMOKE_APPROVE=1 node tools/install/docker-smoke.mjs
+```
+
+The smoke script refuses to run without `FACTORY_DOCKER_SMOKE_APPROVE=1`. It creates
+a unique disposable companion (`--cpus 2 --memory 2g`) with the route daemon labels,
+a client container, network and temp workspace; it verifies limits, identity,
+cleanup order (containers, volumes, networks; preserving the built image cache),
+and same-port reuse across two tasks. In `finally` it removes inner workloads and
+outer containers with `rm -f -v` (including anonymous volumes), deletes only its own
+outer network and temp directory, and never runs host-wide prune commands.
+Cancellation is covered by member unit tests and can be checked manually by starting
+a long task, cancelling it, and confirming the inner `ps`/`volume`/`network` lists are
+clean with the next task able to publish the same port.
 
 ## Stop
 
@@ -328,9 +606,11 @@ Run from the project root:
 ```
 
 Stops all managed containers gracefully (`docker stop --time 30`): nginx first, then
-UI and members. It only stops containers; it never removes containers, images,
-volumes, `factory-net`, state under `.factory/` (members, nginx config, `ui-data`,
-`members-map.yaml`), inputs/config/source under `.factory/`, or root `AGENTS.md`.
+UI, member workers, and finally dedicated engine companions. Engine cache under
+`members/<route>/docker-engine/` is retained. It only stops containers; it never
+removes containers, images, volumes, `factory-net`, route networks, state under
+`.factory/` (members, nginx config, `ui-data`, `members-map.yaml`),
+inputs/config/source under `.factory/`, or root `AGENTS.md`.
 Unrelated containers are untouched. Idempotent; continues on failures and exits
 non-zero if any stop fails; fails clearly if Docker is unavailable. Re-running
 `.factory/install.sh` after stop starts the existing containers and preserves
@@ -345,16 +625,19 @@ Run from the project root to tear down containers and factory runtime state:
 ```
 
 Requires Docker reachable; if not, fails non-zero without deleting files. Stops
-managed containers gracefully (nginx first, then UI and members), then removes every
-container labeled `factory.managed=true` with `docker rm -f -v` (including anonymous
-volumes). If any managed container cannot be removed, aborts before deleting data and
-exits non-zero. Removes `factory-net` when present (fails if in use by unrelated
-containers; never removes unrelated containers). Deletes only the runtime state
-inside `.factory/`:
+managed containers gracefully (nginx first, then UI, member workers, and finally
+dedicated engine companions), then removes every container labeled
+`factory.managed=true` with `docker rm -f -v` (including companions, anonymous
+volumes and inner engine data via the deleted engine directory). If any managed
+container cannot be removed, aborts before deleting data and exits non-zero. Removes
+owned route networks labeled `factory.managed=true`/`factory.role=docker-network` and
+`factory-net` when present (fails if in use by unrelated containers; never removes
+unrelated containers/networks). Deletes only the runtime state inside `.factory/`:
 
 - `.factory/members/` (member workspaces, SQLite/Pi sessions, per-container
   document copies under `/data/docs` and `/data/pi-agent/AGENTS.md`, keys, Playwright
-  cache; deleting removes overrides so a fresh install reseeds from host inputs)
+  cache, dedicated engine data/socket dirs; deleting removes overrides so a fresh
+  install reseeds from host inputs)
 - `.factory/nginx/` (generated config)
 - `.factory/ui-data/` (UI snapshot)
 - `.factory/members-map.yaml`
@@ -362,10 +645,12 @@ inside `.factory/`:
 Preserves factory source/docs/config/inputs under `.factory/` (`.env`,
 `global_config.yaml`, `PROJECT.md`, `flow.yaml`, instruction/role files,
 `how_to_work_with_tasks.md`, scripts, tools, images source), project root `AGENTS.md`,
-container images (`team-member:local`, `factory-ui:local`, `nginx:1.27-alpine`), and
-all unrelated Docker resources. Never runs `docker system prune`. Non-interactive and
-idempotent; exits 0 when already clean. Re-running `.factory/install.sh` afterwards
-creates fresh runtime state and containers.
+container images (`team-member:local`, `team-member:debian-full`, custom
+`team-member:custom-*`, `factory-ui:local`, `nginx:1.27-alpine`,
+`docker:27.5.1-dind`), and all unrelated Docker resources. Never runs
+`docker system prune`. Non-interactive and idempotent; exits 0 when already clean.
+Re-running `.factory/install.sh` afterwards creates fresh runtime state and
+containers.
 
 ## Tests
 
@@ -379,10 +664,22 @@ npm ci && npm run build && npm test
 # UI backend tests and production build
 cd ../../ui
 npm ci && npm test && npm run build
+# UI tests cover old/mixed snapshots, environment/container/log proxy auth,
+# route scoping, malformed IDs, timeouts, log limits/redaction, poller live/stale
+# state and fixture rendering of the Members view (loading/empty/error included).
 
-# Local image builds
+# Installer unit tests (config, images, Docker-access fixtures, no privileged runs)
+node --test tools/install/*.test.mjs
+
+# Local image builds (enabled Docker client layer only where needed)
 docker build -t team-member:local docker/team-member
+docker build --build-arg INSTALL_DOCKER=1 -t team-member:local-docker docker/team-member
+docker build --build-arg RUNTIME_IMAGE=node:24-bookworm -t team-member:debian-full docker/team-member
 docker build -t factory-ui:local ui
+
+# Opt-in disposable Docker-in-Docker Compose smoke test (privileged, explicit approval)
+docker build --build-arg INSTALL_DOCKER=1 -t team-member:local docker/team-member
+FACTORY_DOCKER_SMOKE_APPROVE=1 node tools/install/docker-smoke.mjs
 ```
 
 After installation, source lives under `.factory/` (e.g.

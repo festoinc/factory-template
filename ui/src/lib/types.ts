@@ -22,11 +22,22 @@ export interface FlowDefinition {
   stages: FlowStage[];
 }
 
+export interface ResourceLimits {
+  cpus?: string;
+  memory?: string;
+}
+
+export type DockerAccessMode = 'disabled' | 'isolated';
+
 export interface MemberConfig {
   route: string;
   docker_name: string;
   base_path: string;
   model: string | null;
+  image: string;
+  docker_access?: DockerAccessMode;
+  resources?: ResourceLimits | null;
+  docker_resources?: ResourceLimits | null;
   playwright: boolean;
   git_access: boolean;
   git_repo: string | null;
@@ -73,6 +84,51 @@ export interface MemberFlags {
   playwright_ready: boolean | null;
 }
 
+export type EnvironmentState =
+  | 'disabled'
+  | 'starting'
+  | 'ready'
+  | 'unavailable'
+  | 'stale'
+  | string;
+
+export interface MemberEnvironment {
+  state: EnvironmentState;
+  docker_access: DockerAccessMode;
+  running_containers: number | null;
+  containers_total: number | null;
+  memory_usage_bytes: number | null;
+  cpu_usage_cores: number | null;
+  stale: boolean;
+  updated_at: string | null;
+  collected_at: string | null;
+  error: string | null;
+}
+
+export interface MemberContainer {
+  id: string;
+  name: string;
+  state: string;
+  status: string;
+}
+
+export interface MemberContainersResponse {
+  state: EnvironmentState;
+  docker_access: DockerAccessMode;
+  containers: MemberContainer[];
+  truncated: boolean;
+  collected_at: string | null;
+  error: string | null;
+}
+
+export interface MemberLogsResponse {
+  container_id: string;
+  tail: number;
+  content: string;
+  truncated: boolean;
+  collected_at: string | null;
+}
+
 export interface MemberStatus {
   route: string;
   docker_name?: string;
@@ -84,6 +140,7 @@ export interface MemberStatus {
     health?: string | null;
     status?: string | null;
     task?: string | null;
+    environment?: string | null;
   };
   health_ok?: boolean;
   status_ok?: boolean;
@@ -103,6 +160,7 @@ export interface MemberStatus {
   lastChecked: string | null;
   lastSuccessAt: string | null;
   updatedAt: string | null;
+  environment?: MemberEnvironment | null;
 }
 
 export interface PollState {

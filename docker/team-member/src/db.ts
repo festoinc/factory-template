@@ -229,6 +229,13 @@ export class TaskStore {
     return counts;
   }
 
+  hasQueuedTask(): boolean {
+    const row = this.db
+      .prepare("SELECT 1 AS present FROM tasks WHERE status = 'queued' LIMIT 1")
+      .get() as { present?: number } | undefined;
+    return Boolean(row);
+  }
+
   claimNextQueuedTask(): TaskRecord | null {
     const row = this.db
       .prepare(
@@ -296,25 +303,32 @@ export class TaskStore {
     return this.getTask(id);
   }
 
-  markCancelledRunning(id: string): TaskRecord | null {
+  markCancelledRunning(id: string, cleanupError: string | null = null): TaskRecord | null {
     this.db
       .prepare(
         `UPDATE tasks
-         SET status = 'cancelled', finished_at = ?
+         SET status = 'cancelled', error = ?, finished_at = ?
          WHERE id = ? AND status IN ('queued', 'running')`,
       )
-      .run(nowIso(), id);
+      .run(
+        cleanupError ? `Docker cleanup failed: ${cleanupError}` : null,
+        nowIso(),
+        id,
+      );
     return this.getTask(id);
   }
 
-  markInterrupted(id: string, reason: string): TaskRecord | null {
+  markInterrupted(id: string, reason: string, cleanupError: string | null = null): TaskRecord | null {
+    const error = cleanupError
+      ? `${reason}; Docker cleanup failed: ${cleanupError}`
+      : reason;
     this.db
       .prepare(
         `UPDATE tasks
          SET status = 'interrupted', error = ?, finished_at = ?
          WHERE id = ? AND status = 'running'`,
       )
-      .run(reason, nowIso(), id);
+      .run(error, nowIso(), id);
     return this.getTask(id);
   }
 

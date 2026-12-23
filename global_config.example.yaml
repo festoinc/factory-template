@@ -11,7 +11,19 @@ members:
   qa-member:
     model: claude-sonnet-4-6          # required
     instruction_file: roles/qa.md     # required, relative to repo root
-    playwright: true                  # optional, default false
+    image: default                    # optional: default (slim), debian-full, or custom; omitted = default
+    # dockerfile: images/qa/Dockerfile  # required only when image: custom; relative to the factory home
+    # docker_access: disabled         # optional: disabled (default) or isolated; isolated runs a dedicated
+    #                                 # privileged Docker-in-Docker companion. Trusted local projects only:
+    #                                 # a dedicated daemon separates resources but cannot safely contain
+    #                                 # hostile workloads. Compose env values belong in project files.
+    # resources:                      # optional member container limits (positive cpus and/or memory):
+    #   cpus: 2
+    #   memory: 4g
+    # docker_resources:               # optional companion-engine limits; only allowed with docker_access: isolated:
+    #   cpus: 4
+    #   memory: 8g
+    playwright: true                  # optional, default false; installs Playwright libs/browser at runtime
     git_access: false                 # optional, default false
     # Optional git settings:
     # git_repo: git@github.com:org/repo.git
@@ -24,5 +36,12 @@ members:
   dev-member:
     model: claude-sonnet-4-6
     instruction_file: roles/dev.md
-    playwright: false
+    # image: debian-full              # optional: default builds team-member:local;
+    #                                 # debian-full builds team-member:debian-full
+    # Custom images use a dedicated build context images/<name>/ and may extend
+    # either built-in image. The administrator owns the recipe and its trust:
+    # image: custom
+    # dockerfile: images/dev/Dockerfile
+    # resources:                      # works independently of docker_access, e.g. cpus: 1 / memory: 2g
+    playwright: false                 # false keeps the runtime lightweight (no Chromium libs installed)
     git_access: false

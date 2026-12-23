@@ -75,10 +75,11 @@ stop_managed_role() {
   done <<< "$ids"
 }
 
-# Stop nginx first so no new requests are routed, then UI and all member containers.
+# Stop nginx first so no new requests are routed, then UI, member workers, and finally dedicated engines.
 stop_managed_role "nginx"
 stop_managed_role "ui"
 stop_managed_role "member"
+stop_managed_role "docker"
 
 if [[ "$FOUND_COUNT" -eq 0 && "$LIST_ERRORS" -eq 0 ]]; then
   log "No managed factory containers found."

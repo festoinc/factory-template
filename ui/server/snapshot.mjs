@@ -7,6 +7,10 @@ const MEMBER_FIELDS = [
   'docker_name',
   'base_path',
   'model',
+  'image',
+  'docker_access',
+  'resources',
+  'docker_resources',
   'playwright',
   'git_access',
   'git_repo',
@@ -69,6 +73,44 @@ export function sanitizeFlow(raw) {
   };
 }
 
+function sanitizeResourceLimits(raw) {
+  if (!isPlainObject(raw)) return null;
+  const out = {};
+  if (Object.prototype.hasOwnProperty.call(raw, 'cpus')) {
+    const value = raw.cpus;
+    const text =
+      typeof value === 'number' && Number.isFinite(value)
+        ? String(value)
+        : typeof value === 'string'
+          ? value.trim()
+          : null;
+    if (
+      text !== null &&
+      /^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$/.test(text) &&
+      Number(text) > 0
+    ) {
+      out.cpus = text;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, 'memory')) {
+    const value = raw.memory;
+    const text =
+      typeof value === 'number' && Number.isFinite(value)
+        ? String(value)
+        : typeof value === 'string'
+          ? value.trim()
+          : null;
+    if (
+      text !== null &&
+      /^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)[bkmgt]?$/i.test(text) &&
+      Number.parseFloat(text) > 0
+    ) {
+      out.memory = text;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 export function sanitizeMember(raw) {
   if (!isPlainObject(raw)) return null;
   if (typeof raw.route !== 'string' || !ROUTE_RE.test(raw.route)) return null;
@@ -81,6 +123,17 @@ export function sanitizeMember(raw) {
   if (out.git_repo === undefined) out.git_repo = null;
   if (typeof out.playwright !== 'boolean') out.playwright = false;
   if (typeof out.git_access !== 'boolean') out.git_access = false;
+  if (
+    out.image === undefined ||
+    typeof out.image !== 'string' ||
+    !['default', 'debian-full', 'custom'].includes(out.image)
+  ) {
+    out.image = 'default';
+  }
+  if (out.docker_access !== 'isolated') out.docker_access = 'disabled';
+  out.resources = sanitizeResourceLimits(raw.resources);
+  out.docker_resources =
+    out.docker_access === 'isolated' ? sanitizeResourceLimits(raw.docker_resources) : null;
   return out;
 }
 

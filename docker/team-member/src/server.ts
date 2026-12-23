@@ -22,6 +22,13 @@ import {
 } from "./documents.js";
 import { PiRunner, type Runner } from "./pi-runner.js";
 import { Worker } from "./worker.js";
+import type { DockerLifecycle } from "./docker-lifecycle.js";
+import {
+  DockerEnvironmentError,
+  MemberEnvironment,
+  isValidContainerId,
+  parseLogTailParam,
+} from "./docker-environment.js";
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_LIST_LIMIT = 50;
@@ -31,6 +38,8 @@ export interface StartServerOptions {
   db?: TaskStore;
   runner?: Runner;
   worker?: Worker;
+  dockerLifecycle?: DockerLifecycle;
+  memberEnvironment?: MemberEnvironment;
   logger?: Logger;
   host?: string;
   port?: number;
@@ -192,6 +201,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
   const ownsRunner = !options.runner;
   const startedAt = Date.now();
   const shutdownController = new AbortController();
+  const memberEnvironment =
+    options.memberEnvironment ??
+    new MemberEnvironment({ config, logger });
 
   let runner: Runner;
   let worker: Worker;
@@ -209,7 +221,15 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
       logger.warn(`Runner initialization failed: ${errorMessage(error)}`);
     }
 
-    worker = options.worker ?? new Worker({ config, db, runner, logger });
+    worker =
+      options.worker ??
+      new Worker({
+        config,
+        db,
+        runner,
+        logger,
+        ...(options.dockerLifecycle ? { dockerLifecycle: options.dockerLifecycle } : {}),
+      });
   } catch (error) {
     if (ownsDb) db.close();
     throw error;
@@ -419,6 +439,67 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
         }
         const sessionId = await runner.resetSession();
         sendJson(res, 200, { session_id: sessionId });
+        return;
+      }
+
+      if (pathname === "/api/v1/environment") {
+        if (method !== "GET") {
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        const environment = await memberEnvironment.getEnvironment();
+        sendJson(res, 200, environment);
+        return;
+      }
+
+      if (pathname === "/api/v1/containers") {
+        if (method !== "GET") {
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        try {
+          const containers = await memberEnvironment.listContainers();
+          sendJson(res, 200, containers);
+        } catch (error) {
+          if (error instanceof DockerEnvironmentError) {
+            logger.warn(`Docker container list unavailable: ${error.message}`);
+            sendJson(res, error.status, { error: error.message });
+            return;
+          }
+          logger.warn(`Docker container list unavailable: ${errorMessage(error)}`);
+          sendJson(res, 503, { error: "Docker environment unavailable" });
+        }
+        return;
+      }
+
+      const containerLogsMatch = /^\/api\/v1\/containers\/([^/]+)\/logs$/.exec(pathname);
+      if (containerLogsMatch) {
+        if (method !== "GET") {
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        const id = decodeId(containerLogsMatch[1]);
+        if (id === null || !isValidContainerId(id)) {
+          sendJson(res, 400, { error: "invalid container id" });
+          return;
+        }
+        const tailResult = parseLogTailParam(url.searchParams.get("tail"));
+        if (!tailResult.ok) {
+          sendJson(res, 400, { error: tailResult.error });
+          return;
+        }
+        try {
+          const logs = await memberEnvironment.getContainerLogs(id, tailResult.value);
+          sendJson(res, 200, logs);
+        } catch (error) {
+          if (error instanceof DockerEnvironmentError) {
+            logger.warn(`Docker container logs unavailable: ${error.message}`);
+            sendJson(res, error.status, { error: error.message });
+            return;
+          }
+          logger.warn(`Docker container logs unavailable: ${errorMessage(error)}`);
+          sendJson(res, 503, { error: "Docker container logs unavailable" });
+        }
         return;
       }
 

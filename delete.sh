@@ -55,6 +55,10 @@ REMOVE_LIST_FAILED=0
 
 NETWORK_STATUS="not checked"
 NETWORK_FAILED=0
+ROUTE_NETWORK_REMOVED=0
+ROUTE_NETWORK_ABSENT=0
+ROUTE_NETWORK_FAILED=0
+ROUTE_NETWORK_LIST_FAILED=0
 
 DELETE_FAILED=0
 DELETED_PATHS=()
@@ -114,10 +118,11 @@ stop_managed_role() {
   done <<< "$ids"
 }
 
-# Stop nginx first so no new requests are routed, then UI and all member containers.
+# Stop nginx first so no new requests are routed, then UI, member workers, and finally dedicated engines.
 stop_managed_role "nginx"
 stop_managed_role "ui"
 stop_managed_role "member"
+stop_managed_role "docker"
 
 # Remove every managed container, running or stopped, including anonymous volumes.
 if ! MANAGED_IDS="$(docker ps -aq --filter 'label=factory.managed=true' --no-trunc)"; then
@@ -153,6 +158,35 @@ if [[ "$REMOVE_LIST_FAILED" -gt 0 || "$REMOVE_FAILED_COUNT" -gt 0 ]]; then
   err "Preserved: factory files under ${ROOT_DIR}, project AGENTS.md, .env, global_config.yaml, instruction files, and all Docker images were left untouched."
   exit 1
 fi
+
+# Remove owned dedicated-engine route networks only. Never remove unrelated networks.
+if ! ROUTE_NETWORK_IDS="$(docker network ls -q \
+  --filter 'label=factory.managed=true' \
+  --filter 'label=factory.role=docker-network' \
+  --no-trunc)"; then
+  err "Failed to list managed Docker route networks."
+  ROUTE_NETWORK_LIST_FAILED=1
+  ROUTE_NETWORK_IDS=""
+fi
+
+while IFS= read -r net_id; do
+  [[ -n "$net_id" ]] || continue
+  net_name="$(docker network inspect --format '{{.Name}}' "$net_id" 2>/dev/null || true)"
+  [[ -n "$net_name" ]] || net_name="$net_id"
+  route_output="$(docker network rm "$net_id" 2>&1)"
+  route_status=$?
+  if [[ "$route_status" -eq 0 ]]; then
+    log "Docker route network ${net_name}: removed"
+    ROUTE_NETWORK_REMOVED=$((ROUTE_NETWORK_REMOVED + 1))
+  elif is_no_such_network "$route_output"; then
+    log "Docker route network ${net_name}: not present (already clean)"
+    ROUTE_NETWORK_ABSENT=$((ROUTE_NETWORK_ABSENT + 1))
+  else
+    route_output="${route_output//$'\n'/ }"
+    err "Failed to remove Docker route network ${net_name}: ${route_output:-docker network rm exited ${route_status}}"
+    ROUTE_NETWORK_FAILED=$((ROUTE_NETWORK_FAILED + 1))
+  fi
+done <<< "$ROUTE_NETWORK_IDS"
 
 # Remove the factory network if present. Never force-remove unrelated containers.
 network_output="$(docker network rm "$NETWORK" 2>&1)"
@@ -195,21 +229,23 @@ log "Summary:"
 log "  Stopped containers: ${STOPPED_COUNT} (already stopped: ${ALREADY_STOPPED_COUNT}, stop failures: ${STOP_FAILED_COUNT}, found: ${STOP_FOUND_COUNT})"
 log "  Removed containers: ${REMOVED_COUNT} (failures: ${REMOVE_FAILED_COUNT})"
 log "  Docker network ${NETWORK}: ${NETWORK_STATUS}"
+log "  Docker route networks: ${ROUTE_NETWORK_REMOVED} removed, ${ROUTE_NETWORK_ABSENT} already absent, ${ROUTE_NETWORK_FAILED} failed, ${ROUTE_NETWORK_LIST_FAILED} list failures"
 if [[ "${#DELETED_PATHS[@]}" -gt 0 ]]; then
   log "  Deleted paths: ${DELETED_PATHS[*]}"
 else
   log "  Deleted paths: none"
 fi
 log "  Preserved inputs/source: factory files/config/instructions under ${ROOT_DIR}, project root AGENTS.md, and Docker images"
-log "  Preserved images: team-member:local, factory-ui:local, nginx:1.27-alpine (and unrelated Docker resources)"
+log "  Preserved images: team-member:local, team-member:debian-full, factory-ui:local, nginx:1.27-alpine, docker:27.5.1-dind (and unrelated Docker resources)"
 
 FAILURES=0
-if [[ "$STOP_LIST_ERRORS" -gt 0 || "$NETWORK_FAILED" -gt 0 || "$DELETE_FAILED" -gt 0 ]]; then
+if [[ "$STOP_LIST_ERRORS" -gt 0 || "$NETWORK_FAILED" -gt 0 || "$ROUTE_NETWORK_FAILED" -gt 0 || "$ROUTE_NETWORK_LIST_FAILED" -gt 0 || "$DELETE_FAILED" -gt 0 ]]; then
   FAILURES=1
 fi
 
 if [[ "$STOP_FOUND_COUNT" -eq 0 && "$REMOVED_COUNT" -eq 0 && "$REMOVE_FAILED_COUNT" -eq 0 \
-  && "$NETWORK_STATUS" == "not present" && "${#DELETED_PATHS[@]}" -eq 0 && "$DELETE_FAILED" -eq 0 ]]; then
+  && "$NETWORK_STATUS" == "not present" && "$ROUTE_NETWORK_REMOVED" -eq 0 && "$ROUTE_NETWORK_FAILED" -eq 0 && "$ROUTE_NETWORK_LIST_FAILED" -eq 0 \
+  && "${#DELETED_PATHS[@]}" -eq 0 && "$DELETE_FAILED" -eq 0 ]]; then
   log "Nothing to remove; factory is already clean."
 fi
 

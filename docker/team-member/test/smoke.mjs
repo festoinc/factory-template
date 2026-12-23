@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
 import { parseCandidates } from "../dist/lessons.js";
 import assert from "node:assert/strict";
 import httpNode from "node:http";
@@ -19,8 +20,27 @@ import { DatabaseSync } from "node:sqlite";
 import { SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { loadConfig } from "../dist/config.js";
 import { TaskStore } from "../dist/db.js";
-import { PiRunner, createMemberResourceLoader } from "../dist/pi-runner.js";
+import { PiRunner, createMemberResourceLoader, createTaskBashTool } from "../dist/pi-runner.js";
 import { startServer } from "../dist/server.js";
+import {
+  DOCKER_HOST_URL,
+  DOCKER_SOCKET_PATH,
+  DockerLifecycle,
+  composeProjectNameForTask,
+  parseDockerDaemonLabels,
+  parseDockerInfoOutput,
+} from "../dist/docker-lifecycle.js";
+import { sanitizeTaskShellEnvironment } from "../dist/task-environment.js";
+import {
+  DEFAULT_LOG_TAIL,
+  DockerEnvironmentError,
+  MAX_LOG_BYTES,
+  MAX_LOG_TAIL,
+  MemberEnvironment,
+  isValidContainerId,
+  parseLogTailParam,
+} from "../dist/docker-environment.js";
+import { Worker } from "../dist/worker.js";
 
 const tests = [];
 function test(name, fn) {
@@ -1849,6 +1869,1450 @@ test("real PiRunner reloads updated AGENTS.md on the next task without session r
   } finally {
     if (server) await server.close();
     if (mockServer) await new Promise((resolve) => mockServer.close(resolve));
+    cleanupRoot(root);
+  }
+});
+
+async function waitForCondition(predicate, label, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await sleep(10);
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+async function waitForTaskRecord(db, id, timeoutMs = 4000) {
+  let last = null;
+  await waitForCondition(() => {
+    last = db.getTask(id);
+    return last && ["done", "failed", "cancelled", "interrupted"].includes(last.status);
+  }, `task ${id} terminal (last=${JSON.stringify(last)})`, timeoutMs);
+  return last;
+}
+
+function makeFakeLifecycle() {
+  const state = {
+    enabled: true,
+    events: [],
+    prepareError: null,
+    cleanupError: null,
+    diagnostics: "DEDICATED_DIAGNOSTICS_BOUNDED",
+  };
+  const lifecycle = {
+    get enabled() {
+      return state.enabled;
+    },
+    prepareForWork() {
+      state.events.push("prepare");
+      if (state.prepareError) throw state.prepareError;
+      return { containers: [], volumes: [], networks: [] };
+    },
+    verifyIdentity() {
+      state.events.push("verify");
+      if (state.prepareError) throw state.prepareError;
+      return { route: "qa", version: "test" };
+    },
+    cleanupWorkloads() {
+      state.events.push("cleanup");
+      if (state.cleanupError) throw state.cleanupError;
+      return { containers: [], volumes: [], networks: [] };
+    },
+    collectFailureDiagnostics() {
+      state.events.push("diagnostics");
+      return state.diagnostics;
+    },
+  };
+  return { lifecycle, state };
+}
+
+async function startMockDockerServer(root, { mode = "good", route = "qa" } = {}) {
+  const suffix = Math.random().toString(16).slice(2, 10);
+  const socketPath = path.join(root, `mock-docker-${suffix}.sock`);
+  const logPath = path.join(root, `mock-docker-${suffix}.log`);
+  const scriptPath = path.join(root, `mock-docker-server-${suffix}.mjs`);
+  const source = `
+import http from "node:http";
+import fs from "node:fs";
+const socketPath = process.env.MOCK_SOCKET;
+const logPath = process.env.MOCK_LOG;
+const mode = process.env.MOCK_MODE;
+const route = process.env.MOCK_ROUTE;
+const labels =
+  mode === "conflict"
+    ? ["factory.managed=true", "factory.role=docker", "factory.route=" + route, "factory.route=other"]
+    : mode === "missing"
+      ? ["factory.managed=true", "factory.role=docker"]
+      : mode === "wrong-role"
+        ? ["factory.managed=true", "factory.role=docker-alt", "factory.route=" + route]
+        : ["factory.managed=true", "factory.role=docker", "factory.route=" + route];
+const info = {
+  ID: "mock",
+  ServerVersion: "27.5.1",
+  Labels: labels,
+  Name: "mock",
+  Containers: 0,
+  Images: 0,
+  Driver: "overlay2",
+  DockerRootDir: "/var/lib/docker",
+  OperatingSystem: "Mock",
+  OSType: "linux",
+  Architecture: "x86_64",
+  NCPU: 1,
+  MemTotal: 1024,
+  IndexServerAddress: "https://index.docker.io/v1/",
+  SecurityOptions: [],
+  Warnings: null,
+};
+const server = http.createServer((req, res) => {
+  fs.appendFileSync(logPath, req.method + " " + req.url + String.fromCharCode(10));
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Api-Version", "1.47");
+  if (req.url.endsWith("/_ping")) {
+    res.end("OK");
+    return;
+  }
+  if (req.url.endsWith("/version")) {
+    res.end(JSON.stringify({ Version: "27.5.1", ApiVersion: "1.47", MinAPIVersion: "1.24", Os: "linux", Arch: "amd64", Components: [{ Name: "Engine", Version: "27.5.1" }] }));
+    return;
+  }
+  if (req.url.endsWith("/info")) {
+    res.end(JSON.stringify(info));
+    return;
+  }
+  res.statusCode = 404;
+  res.end(JSON.stringify({ message: "not found " + req.url }));
+});
+server.listen(socketPath, () => {
+  console.log("MOCK_READY");
+});
+const stop = () => {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 200).unref();
+};
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
+`;
+  writeFileSync(scriptPath, source, "utf8");
+  writeFileSync(logPath, "", "utf8");
+  const child = spawn(process.execPath, [scriptPath], {
+    env: {
+      ...process.env,
+      MOCK_SOCKET: socketPath,
+      MOCK_LOG: logPath,
+      MOCK_MODE: mode,
+      MOCK_ROUTE: route,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk.toString();
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out starting mock Docker server: ${stderr}`));
+    }, 5000);
+    const onData = (chunk) => {
+      if (chunk.toString().includes("MOCK_READY")) {
+        clearTimeout(timer);
+        child.stdout.off("data", onData);
+        resolve();
+      }
+    };
+    child.stdout.on("data", onData);
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Mock Docker server exited early (${code}): ${stderr}`));
+    });
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+  const stop = async () => {
+    if (child.exitCode !== null) return;
+    child.kill("SIGTERM");
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        resolve();
+      }, 1000);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  };
+  return { socketPath, logPath, stop };
+}
+
+function scriptedRunner(db, handler) {
+  return {
+    contexts: [],
+    async initialize() {},
+    async isModelReady() {
+      return true;
+    },
+    async getSessionId() {
+      const id = db.getMeta("pi_session_id") || "scripted-session";
+      db.setMeta("pi_session_id", id);
+      return id;
+    },
+    async resetSession() {
+      const id = `scripted-${Math.random().toString(16).slice(2)}`;
+      db.setMeta("pi_session_id", id);
+      return id;
+    },
+    async runTask(context) {
+      this.contexts.push(context);
+      if (handler) return await handler(context);
+      return { finalText: `done: ${context.message}` };
+    },
+    async dispose() {},
+  };
+}
+
+test("task shell environment strips factory credentials while keeping socket, Compose name and Git access", async () => {
+  const root = makeTempRoot();
+  const keys = [
+    "PROVIDER_API_KEY",
+    "API_TOKEN",
+    "MEMBER_API_TOKEN",
+    "LESSON_REVIEW_HASH",
+    "GIT_SSH_KEY",
+    "GIT_SSH_KEY_FILE",
+    "GIT_REPO",
+    "GIT_ACCESS",
+    "GIT_SSH_COMMAND",
+    "DOCKER_ACCESS",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+  ];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    mkdirSync(path.join(root, "workspace"), { recursive: true });
+    Object.assign(process.env, {
+      PROVIDER: "openai",
+      MODEL: "model-x",
+      PROVIDER_API_KEY: "shell-provider-secret",
+      API_TOKEN: "shell-api-secret",
+      MEMBER_API_TOKEN: "shell-member-secret",
+      LESSON_REVIEW_HASH: "shell-review-secret",
+      GIT_SSH_KEY: "shell-git-key-secret",
+      GIT_SSH_KEY_FILE: "/data/ssh/id_key",
+      GIT_REPO: "git@example.invalid:private/repo.git",
+      GIT_ACCESS: "1",
+      GIT_SSH_COMMAND: "ssh -i /data/ssh/id_key",
+      DOCKER_ACCESS: "isolated",
+      DOCKER_HOST: DOCKER_HOST_URL,
+      DOCKER_CONTEXT: "foreign-context",
+    });
+    const config = loadConfig(
+      envFor(root, {
+        PROVIDER: "openai",
+        MODEL: "model-x",
+        PROVIDER_API_KEY: "shell-provider-secret",
+        API_TOKEN: "shell-api-secret",
+        LESSON_REVIEW_HASH: "shell-review-secret",
+        GIT_SSH_KEY: "shell-git-key-secret",
+        GIT_SSH_KEY_FILE: "/data/ssh/id_key",
+        GIT_REPO: "git@example.invalid:private/repo.git",
+        GIT_ACCESS: "1",
+        GIT_SSH_COMMAND: "ssh -i /data/ssh/id_key",
+        DOCKER_ACCESS: "isolated",
+        DOCKER_HOST: DOCKER_HOST_URL,
+        DOCKER_CONTEXT: "foreign-context",
+        MEMBER_ROUTE: "qa-route",
+      }),
+    );
+    const projectName = composeProjectNameForTask("qa-route", "tsk_1234567890abcdef12345678");
+    assert.match(projectName, /^[a-z0-9][a-z0-9_-]*$/);
+    assert.notEqual(
+      projectName,
+      composeProjectNameForTask("qa-route", "tsk_ffffffffffffffffffffffff"),
+    );
+    assert.equal(
+      composeProjectNameForTask("QA Route!" + "x".repeat(80), "tsk_BAD ID"),
+      composeProjectNameForTask("QA Route!" + "x".repeat(80), "tsk_BAD ID"),
+    );
+    assert.match(
+      composeProjectNameForTask("QA Route!" + "x".repeat(80), "tsk_BAD ID"),
+      /^[a-z0-9][a-z0-9_-]*$/,
+    );
+
+    const bashTool = createTaskBashTool(config, projectName);
+    const result = await bashTool.execute(
+      "task-env",
+      { command: "env | sort; git --version" },
+      new AbortController().signal,
+      undefined,
+      undefined,
+    );
+    const output = result.content.map((part) => part.text ?? "").join("");
+    assert.match(output, new RegExp(`COMPOSE_PROJECT_NAME=${projectName}`));
+    assert.match(output, /DOCKER_ACCESS=isolated/);
+    assert.match(output, new RegExp(`DOCKER_HOST=${DOCKER_HOST_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.match(output, /GIT_ACCESS=1/);
+    assert.match(output, /GIT_SSH_COMMAND=ssh -i \/data\/ssh\/id_key/);
+    assert.match(output, /git version/);
+    assert.ok(!output.includes("DOCKER_CONTEXT="), "shell environment must strip DOCKER_CONTEXT");
+    for (const secret of [
+      "shell-provider-secret",
+      "shell-api-secret",
+      "shell-member-secret",
+      "shell-review-secret",
+      "shell-git-key-secret",
+      "git@example.invalid:private/repo.git",
+    ]) {
+      assert.ok(!output.includes(secret), `shell environment leaked ${secret}`);
+    }
+    for (const name of [
+      "PROVIDER_API_KEY=",
+      "API_TOKEN=",
+      "MEMBER_API_TOKEN=",
+      "LESSON_REVIEW_HASH=",
+      "GIT_SSH_KEY=",
+      "GIT_SSH_KEY_FILE=",
+      "GIT_REPO=",
+      "PROVIDER=",
+      "MODEL=",
+      "DOCKER_CONTEXT=",
+    ]) {
+      assert.ok(!output.includes(name), `shell environment leaked ${name}`);
+    }
+
+    // Server-side config and process environment keep their own credentials for model/Git functions.
+    assert.equal(config.providerApiKey, "shell-provider-secret");
+    assert.equal(config.apiToken, "shell-api-secret");
+    assert.equal(config.gitSshKey, "shell-git-key-secret");
+    assert.equal(process.env.PROVIDER_API_KEY, "shell-provider-secret");
+    assert.equal(process.env.GIT_SSH_KEY, "shell-git-key-secret");
+
+    const disabled = sanitizeTaskShellEnvironment(
+      {
+        DOCKER_HOST: DOCKER_HOST_URL,
+        DOCKER_CONTEXT: "foreign-context",
+        PROVIDER_API_KEY: "x",
+        PATH: "/bin",
+      },
+      loadConfig(envFor(root, { WORKSPACE: path.join(root, "workspace") })),
+      "factory-member-tsk_1",
+    );
+    assert.equal(disabled.DOCKER_HOST, undefined);
+    assert.equal(disabled.DOCKER_CONTEXT, undefined);
+    assert.equal(disabled.DOCKER_ACCESS, "disabled");
+    assert.equal(disabled.PROVIDER_API_KEY, undefined);
+    assert.equal(disabled.COMPOSE_PROJECT_NAME, "factory-member-tsk_1");
+  } finally {
+    for (const key of Object.keys(previous)) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+    cleanupRoot(root);
+  }
+});
+
+test("DockerLifecycle verifies route daemon identity and removes containers, volumes and networks in order without image prune", () => {
+  const root = makeTempRoot();
+  try {
+    const config = loadConfig(
+      envFor(root, {
+        DOCKER_ACCESS: "isolated",
+        DOCKER_HOST: DOCKER_HOST_URL,
+        MEMBER_ROUTE: "qa",
+        API_TOKEN: "diagnostic-secret-token",
+      }),
+    );
+    const commands = [];
+    const labels = JSON.stringify([
+      "factory.managed=true",
+      "factory.role=docker",
+      "factory.route=qa",
+    ]);
+    const runDocker = (args) => {
+      commands.push([...args]);
+      if (args[0] === "info") return { status: 0, stdout: `27.5.1|${labels}\n`, stderr: "" };
+      if (args[0] === "ps") return { status: 0, stdout: "c1\nc2\n", stderr: "" };
+      if (args[0] === "volume" && args[1] === "ls") return { status: 0, stdout: "v1\nv2\n", stderr: "" };
+      if (args[0] === "network" && args[1] === "ls") {
+        return { status: 0, stdout: "bridge\nhost\nnone\nnet1\nnet2\n", stderr: "" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const lifecycle = new DockerLifecycle({
+      config,
+      logger: silentLogger,
+      runDocker,
+      socketIsSocket: (socketPath) => socketPath === DOCKER_SOCKET_PATH,
+    });
+    const summary = lifecycle.cleanupWorkloads();
+    assert.deepEqual(summary.containers, ["c1", "c2"]);
+    assert.deepEqual(summary.volumes, ["v1", "v2"]);
+    assert.deepEqual(summary.networks, ["net1", "net2"]);
+    assert.deepEqual(
+      commands.map((args) => args.slice(0, 2)),
+      [
+        ["info", "--format"],
+        ["ps", "-aq"],
+        ["rm", "-f"],
+        ["volume", "ls"],
+        ["volume", "rm"],
+        ["network", "ls"],
+        ["network", "rm"],
+      ],
+    );
+    assert.ok(commands.some((args) => args[0] === "rm" && args[2] === "-v"));
+    assert.ok(commands.some((args) => args.includes("net1") && args.includes("net2")));
+    assert.ok(!commands.flat().some((arg) => /prune|image.*rm|builder.*prune/.test(arg)));
+    assert.equal(commands[0][0], "info");
+    assert.equal(commands[0][1], "--format");
+    assert.equal(commands[0][2], "{{.ServerVersion}}|{{json .Labels}}");
+
+    const infoWithLabels = (value) => ({
+      status: 0,
+      stdout: `27.5.1|${JSON.stringify(value)}`,
+      stderr: "",
+    });
+    const identityRun = (value) =>
+      new DockerLifecycle({
+        config,
+        logger: silentLogger,
+        runDocker: () => infoWithLabels(value),
+        socketIsSocket: () => true,
+      });
+    assert.throws(
+      () => identityRun({ "factory.managed": "true", "factory.role": "docker", "factory.route": "qa" }).verifyIdentity(),
+      /must be a JSON string array/,
+    );
+    assert.throws(
+      () => identityRun(["factory.managed=true", "factory.role=docker", "factory.route=other"]).verifyIdentity(),
+      /identity check failed.*expected factory\.route=qa, got "other"/,
+    );
+    assert.throws(
+      () => identityRun(["factory.managed=true", "factory.role=docker", "factory.route=qa-other"]).verifyIdentity(),
+      /identity check failed.*expected factory\.route=qa, got "qa-other"/,
+    );
+    assert.throws(
+      () => identityRun(["factory.managed=true", "factory.role=docker-other", "factory.route=qa"]).verifyIdentity(),
+      /identity check failed.*expected factory\.role=docker, got "docker-other"/,
+    );
+    assert.throws(
+      () => identityRun(["factory.managed=true", "factory.role=docker"]).verifyIdentity(),
+      /missing required label factory\.route=qa/,
+    );
+    assert.throws(
+      () => identityRun(["factory.managed=true", "factory.role=docker", "factory.route=qa", "factory.route=other"]).verifyIdentity(),
+      /conflicting values for factory\.route/,
+    );
+    assert.throws(
+      () => identityRun(["factory.managed=true", "factory.role=docker", "factory.route=qa", "bad-entry"]).verifyIdentity(),
+      /malformed entry/,
+    );
+    assert.throws(
+      () => identityRun(["factory.managed=true", "factory.role=docker", 42]).verifyIdentity(),
+      /non-string entry/,
+    );
+    assert.throws(
+      () => parseDockerDaemonLabels({ "factory.managed": "true", "factory.role": "docker", "factory.route": "qa" }, "qa"),
+      /must be a JSON string array/,
+    );
+    assert.equal(parseDockerInfoOutput(`27.5.1|${labels}`, "qa").version, "27.5.1");
+
+    const destructiveCommands = [];
+    const conflictingCleanup = new DockerLifecycle({
+      config,
+      logger: silentLogger,
+      runDocker: (args) => {
+        destructiveCommands.push([...args]);
+        if (args[0] === "info") {
+          return infoWithLabels([
+            "factory.managed=true",
+            "factory.role=docker",
+            "factory.route=qa",
+            "factory.route=other",
+          ]);
+        }
+        return { status: 0, stdout: "c1\n", stderr: "" };
+      },
+      socketIsSocket: () => true,
+    });
+    assert.throws(() => conflictingCleanup.cleanupWorkloads(), /conflicting values for factory\.route/);
+    assert.deepEqual(
+      destructiveCommands.map((args) => args[0]),
+      ["info"],
+      "identity rejection must happen before any destructive command",
+    );
+    const missingCleanupCommands = [];
+    const missingCleanup = new DockerLifecycle({
+      config,
+      logger: silentLogger,
+      runDocker: (args) => {
+        missingCleanupCommands.push([...args]);
+        if (args[0] === "info") {
+          return infoWithLabels(["factory.managed=true", "factory.role=docker"]);
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      socketIsSocket: () => true,
+    });
+    assert.throws(() => missingCleanup.cleanupWorkloads(), /missing required label factory\.route=qa/);
+    assert.deepEqual(missingCleanupCommands.map((args) => args[0]), ["info"]);
+
+    const missingSocket = new DockerLifecycle({
+      config,
+      logger: silentLogger,
+      runDocker: () => ({ status: 1, stdout: "", stderr: "unused" }),
+      socketIsSocket: () => false,
+    });
+    assert.throws(() => missingSocket.verifyIdentity(), /missing or not a Unix socket/);
+
+    const wrongHost = new DockerLifecycle({
+      config: { ...config, dockerHost: "unix:///tmp/other.sock" },
+      logger: silentLogger,
+      runDocker: () => ({ status: 0, stdout: "", stderr: "" }),
+      socketIsSocket: () => true,
+    });
+    assert.throws(() => wrongHost.verifyIdentity(), /expected Unix socket/);
+
+    const timedOut = new DockerLifecycle({
+      config,
+      logger: silentLogger,
+      runDocker: () => ({ status: 1, stdout: "", stderr: "hung", timedOut: true }),
+      socketIsSocket: () => true,
+    });
+    assert.throws(() => timedOut.verifyIdentity(), /not ready.*timed out/);
+
+    const diagnosticsCommands = [];
+    const secretDiagnostic = new DockerLifecycle({
+      config,
+      logger: silentLogger,
+      runDocker: (args) => {
+        diagnosticsCommands.push([...args]);
+        if (args[0] === "info") return { status: 0, stdout: `27.5.1|${labels}\n`, stderr: "" };
+        if (args[0] === "ps") return { status: 0, stdout: "c1\nc2\nc3\n", stderr: "" };
+        if (args[0] === "inspect") return { status: 0, stdout: "/worker|exited|app:latest\n", stderr: "" };
+        if (args[0] === "logs") {
+          return {
+            status: 0,
+            stdout: `diagnostic-secret-token ${"x".repeat(3000)}\n`,
+            stderr: "",
+          };
+        }
+        if (args[0] === "volume" && args[1] === "ls") return { status: 0, stdout: "v1\n", stderr: "" };
+        if (args[0] === "network" && args[1] === "ls") return { status: 0, stdout: "bridge\nnet1\n", stderr: "" };
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      socketIsSocket: () => true,
+    });
+    const diagnostics = secretDiagnostic.collectFailureDiagnostics();
+    assert.ok(diagnostics.length <= 6000);
+    assert.ok(!diagnostics.includes("diagnostic-secret-token"));
+    assert.match(diagnostics, /\[REDACTED\]/);
+    assert.match(diagnostics, /3 container\(s\)/);
+    assert.match(diagnostics, /worker\|exited\|app:latest/);
+    assert.ok(diagnosticsCommands.some((args) => args[0] === "logs"));
+  } finally {
+    cleanupRoot(root);
+  }
+});
+
+test("DockerLifecycle default runner strips DOCKER_CONTEXT and forces the private Unix socket", () => {
+  const root = makeTempRoot();
+  const previousPath = process.env.PATH;
+  const previousContext = process.env.DOCKER_CONTEXT;
+  const previousHost = process.env.DOCKER_HOST;
+  try {
+    const socketPath = path.join(root, "factory-docker.sock");
+    const fakeBin = path.join(root, "fake-bin");
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeDocker = path.join(fakeBin, "docker");
+    writeFileSync(
+      fakeDocker,
+      [
+        "#!/bin/sh",
+        'if [ -n "${DOCKER_CONTEXT:-}" ]; then echo "DOCKER_CONTEXT leaked: $DOCKER_CONTEXT" >&2; exit 9; fi',
+        `if [ "$DOCKER_HOST" != "unix://${socketPath}" ]; then echo "wrong DOCKER_HOST: $DOCKER_HOST" >&2; exit 9; fi`,
+        `if [ "$1" != "info" ] || [ "$2" != "--format" ] || [ "$3" != "{{.ServerVersion}}|{{json .Labels}}" ]; then echo "unexpected args: $*" >&2; exit 9; fi`,
+        `printf '%s\\n' '27.5.1|["factory.managed=true","factory.role=docker","factory.route=qa"]'`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${fakeBin}:${previousPath || ""}`;
+    process.env.DOCKER_CONTEXT = "foreign-context";
+    process.env.DOCKER_HOST = "unix:///wrong.sock";
+    const config = loadConfig(
+      envFor(root, {
+        DOCKER_ACCESS: "isolated",
+        DOCKER_HOST: `unix://${socketPath}`,
+        MEMBER_ROUTE: "qa",
+      }),
+    );
+    const lifecycle = new DockerLifecycle({
+      config,
+      logger: silentLogger,
+      expectedSocketPath: socketPath,
+      socketIsSocket: () => true,
+    });
+    assert.equal(lifecycle.verifyIdentity().version, "27.5.1");
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    if (previousContext === undefined) delete process.env.DOCKER_CONTEXT;
+    else process.env.DOCKER_CONTEXT = previousContext;
+    if (previousHost === undefined) delete process.env.DOCKER_HOST;
+    else process.env.DOCKER_HOST = previousHost;
+    cleanupRoot(root);
+  }
+});
+
+test("real Docker CLI integration against temporary mock Unix sockets verifies templates, label arrays, DOCKER_CONTEXT stripping and fail-closed cleanup", async () => {
+  const root = makeTempRoot();
+  const keys = ["DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_CONFIG"];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  let servers = [];
+  try {
+    const probe = spawnSync("docker", ["--version"], { encoding: "utf8" });
+    if (probe.error || probe.status !== 0) {
+      console.log("SKIP real Docker CLI integration test: docker CLI is not installed");
+      return;
+    }
+    const dockerConfig = path.join(root, "docker-config");
+    mkdirSync(dockerConfig, { recursive: true });
+    process.env.DOCKER_CONTEXT = "foreign-context-does-not-exist";
+    process.env.DOCKER_HOST = "unix:///wrong-docker.sock";
+    process.env.DOCKER_CONFIG = dockerConfig;
+
+    const good = await startMockDockerServer(root, { mode: "good", route: "qa" });
+    servers.push(good);
+    const goodConfig = loadConfig(
+      envFor(root, {
+        DOCKER_ACCESS: "isolated",
+        DOCKER_HOST: `unix://${good.socketPath}`,
+        MEMBER_ROUTE: "qa",
+      }),
+    );
+    const goodLifecycle = new DockerLifecycle({
+      config: goodConfig,
+      logger: silentLogger,
+      expectedSocketPath: good.socketPath,
+    });
+    // Verify uses the actual docker CLI, info {{.ServerVersion}}, labels array shape,
+    // and strips any inherited DOCKER_CONTEXT while forcing the private socket.
+    const identity = goodLifecycle.verifyIdentity();
+    assert.equal(identity.version, "27.5.1");
+    assert.equal(identity.route, "qa");
+    const goodRequests = readFileSync(good.logPath, "utf8");
+    assert.match(goodRequests, /\/info/);
+
+    const conflict = await startMockDockerServer(root, { mode: "conflict", route: "qa" });
+    servers.push(conflict);
+    const conflictConfig = loadConfig(
+      envFor(root, {
+        DOCKER_ACCESS: "isolated",
+        DOCKER_HOST: `unix://${conflict.socketPath}`,
+        MEMBER_ROUTE: "qa",
+      }),
+    );
+    const conflictLifecycle = new DockerLifecycle({
+      config: conflictConfig,
+      logger: silentLogger,
+      expectedSocketPath: conflict.socketPath,
+    });
+    assert.throws(
+      () => conflictLifecycle.cleanupWorkloads(),
+      /conflicting values for factory\.route/,
+    );
+    const conflictRequests = readFileSync(conflict.logPath, "utf8")
+      .split(/\r?\n/)
+      .filter(Boolean);
+    assert.ok(conflictRequests.some((line) => /\/info$/.test(line)));
+    assert.ok(
+      conflictRequests.every((line) => /\/_ping$/.test(line) || /\/info$/.test(line)),
+      `cleanup must not send destructive requests on identity mismatch: ${conflictRequests.join(", ")}`,
+    );
+  } finally {
+    for (const server of servers) {
+      await server.stop();
+    }
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+    cleanupRoot(root);
+  }
+});
+
+test("Worker cleans per task outcome, surfaces diagnostics and cleanup failures, and preserves cancellation semantics", async () => {
+  const root = makeTempRoot();
+  const config = loadConfig(
+    envFor(root, {
+      API_TOKEN: "worker-secret-token",
+      PROVIDER_API_KEY: "worker-provider-secret",
+      LESSON_REVIEW_HASH: "worker-review-secret",
+      GIT_SSH_KEY: "worker-git-secret",
+      DOCKER_ACCESS: "isolated",
+      DOCKER_HOST: DOCKER_HOST_URL,
+      MEMBER_ROUTE: "qa",
+    }),
+  );
+  const db = new TaskStore(config.dbPath);
+  const { lifecycle, state } = makeFakeLifecycle();
+  const capture = captureLogger();
+  let handler = async (context) => ({ finalText: `ok:${context.message}` });
+  const runner = scriptedRunner(db, (context) => handler(context));
+  const worker = new Worker({
+    config,
+    db,
+    runner,
+    logger: capture.logger,
+    pollIntervalMs: 5,
+    dockerLifecycle: lifecycle,
+  });
+  try {
+    worker.start();
+
+    const success = db.createTask("success task", null).task;
+    worker.notify();
+    const successDone = await waitForTaskRecord(db, success.id);
+    assert.equal(successDone.status, "done");
+    assert.equal(runner.contexts[0].composeProjectName, composeProjectNameForTask("qa", success.id));
+    assert.match(runner.contexts[0].composeProjectName, /^[a-z0-9][a-z0-9_-]*$/);
+    assert.deepEqual(state.events, ["prepare", "cleanup"]);
+
+    state.events.length = 0;
+    handler = async () => {
+      const error = new Error("runner failed with worker-secret-token and worker-provider-secret");
+      error.finalText = "partial final";
+      throw error;
+    };
+    const failure = db.createTask("failure task", null).task;
+    worker.notify();
+    const failureDone = await waitForTaskRecord(db, failure.id);
+    assert.equal(failureDone.status, "failed");
+    assert.equal(failureDone.final_text, "partial final");
+    assert.match(failureDone.error, /runner failed with \[REDACTED\]/);
+    assert.match(failureDone.error, /DEDICATED_DIAGNOSTICS_BOUNDED/);
+    assert.ok(!failureDone.error.includes("worker-secret-token"));
+    assert.ok(!failureDone.error.includes("worker-provider-secret"));
+    assert.deepEqual(state.events, ["prepare", "diagnostics", "cleanup"]);
+
+    state.events.length = 0;
+    state.cleanupError = new Error("cleanup failed for worker-provider-secret");
+    handler = async () => ({ finalText: "would have succeeded" });
+    const cleanupFailed = db.createTask("cleanup failure task", null).task;
+    worker.notify();
+    const cleanupFailedDone = await waitForTaskRecord(db, cleanupFailed.id);
+    assert.equal(cleanupFailedDone.status, "failed");
+    assert.match(cleanupFailedDone.error, /Docker cleanup failed: cleanup failed for \[REDACTED\]/);
+    assert.ok(
+      capture.lines.some((line) => line.includes("Docker cleanup failed")),
+      "cleanup failure should be logged clearly",
+    );
+
+    // Next task wait for recovery before being accepted and cleaned.
+    state.events.length = 0;
+    state.cleanupError = null;
+    let prepareAttempts = 0;
+    const originalPrepare = lifecycle.prepareForWork.bind(lifecycle);
+    lifecycle.prepareForWork = () => {
+      prepareAttempts += 1;
+      if (prepareAttempts < 2) {
+        state.events.push("prepare-failed");
+        throw new Error("dedicated engine unavailable");
+      }
+      return originalPrepare();
+    };
+    const recovered = db.createTask("recovered task", null).task;
+    worker.notify();
+    const recoveredDone = await waitForTaskRecord(db, recovered.id);
+    assert.equal(recoveredDone.status, "done");
+    assert.ok(prepareAttempts >= 2);
+    assert.ok(
+      state.events.indexOf("prepare") <
+        state.events.indexOf("cleanup"),
+    );
+    lifecycle.prepareForWork = originalPrepare;
+
+    // Cancellation remains cancelled; cleanup failure is still surfaced in error.
+    state.events.length = 0;
+    state.cleanupError = new Error("cancel cleanup failed");
+    handler = async (context) => {
+      await new Promise((resolve, reject) => {
+        if (context.signal.aborted) {
+          reject(new Error("aborted"));
+          return;
+        }
+        context.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+          once: true,
+        });
+      });
+      return { finalText: "unreachable" };
+    };
+    const cancelled = db.createTask("cancel task", null).task;
+    worker.notify();
+    await waitForCondition(
+      () => db.getTask(cancelled.id)?.status === "running",
+      "cancel task running",
+    );
+    const cancelResult = await worker.requestCancel(cancelled.id);
+    assert.equal(cancelResult.status, "cancelled");
+    assert.match(cancelResult.error, /Docker cleanup failed: cancel cleanup failed/);
+    assert.ok(state.events.includes("diagnostics"));
+    assert.ok(state.events.includes("cleanup"));
+
+    // Shutdown interrupts the active task after aborting and cleaning it up.
+    state.events.length = 0;
+    state.cleanupError = null;
+    const interrupted = db.createTask("shutdown task", null).task;
+    worker.notify();
+    await waitForCondition(
+      () => db.getTask(interrupted.id)?.status === "running",
+      "shutdown task running",
+    );
+    await worker.shutdown();
+    const interruptedDone = db.getTask(interrupted.id);
+    assert.equal(interruptedDone.status, "interrupted");
+    assert.match(interruptedDone.error, /shutdown|interrupted/i);
+    assert.ok(state.events.includes("cleanup"));
+  } finally {
+    await worker.shutdown();
+    db.close();
+    cleanupRoot(root);
+  }
+});
+
+test("Worker startup recovery cleans abandoned workloads before accepting work and fails closed when engine is unavailable", async () => {
+  const root = makeTempRoot();
+  const config = loadConfig(
+    envFor(root, {
+      DOCKER_ACCESS: "isolated",
+      DOCKER_HOST: DOCKER_HOST_URL,
+      MEMBER_ROUTE: "qa",
+    }),
+  );
+  const db = new TaskStore(config.dbPath);
+  const { lifecycle, state } = makeFakeLifecycle();
+  const capture = captureLogger();
+  const events = [];
+  const runner = scriptedRunner(db, async (context) => {
+    events.push(`run:${context.taskId}`);
+    return { finalText: "resumed" };
+  });
+  const worker = new Worker({
+    config,
+    db,
+    runner,
+    logger: capture.logger,
+    pollIntervalMs: 5,
+    dockerLifecycle: lifecycle,
+  });
+  try {
+    // Simulate a crashed task leftover being cleaned before a queued task is claimed.
+    const queued = db.createTask("queued after crash", null).task;
+    state.prepareError = new Error(
+      `Dedicated Docker engine socket ${DOCKER_SOCKET_PATH} is missing or not a Unix socket`,
+    );
+    const originalPrepare = lifecycle.prepareForWork.bind(lifecycle);
+    lifecycle.prepareForWork = () => {
+      events.push("prepare");
+      originalPrepare();
+      if (state.prepareError) throw state.prepareError;
+      return { containers: ["stale"], volumes: [], networks: [] };
+    };
+    worker.start();
+    worker.notify();
+    await waitForCondition(
+      () => events.includes("prepare"),
+      "startup prepare attempt",
+    );
+    await sleep(60);
+    assert.equal(db.getTask(queued.id).status, "queued");
+    assert.equal(runner.contexts.length, 0);
+    assert.ok(
+      capture.lines.some((line) => line.includes("not accepting new work")),
+      "missing engine should be logged clearly",
+    );
+
+    state.prepareError = null;
+    worker.notify();
+    const done = await waitForTaskRecord(db, queued.id);
+    assert.equal(done.status, "done");
+    assert.equal(runner.contexts.length, 1);
+    assert.ok(events.indexOf("prepare") < events.indexOf(`run:${queued.id}`));
+    assert.ok(state.events.includes("cleanup"));
+  } finally {
+    await worker.shutdown();
+    db.close();
+    cleanupRoot(root);
+  }
+});
+
+test("Worker disabled Docker mode never invokes engine checks or cleanup", async () => {
+  const root = makeTempRoot();
+  const config = loadConfig(envFor(root, { API_TOKEN: "disabled-token" }));
+  const db = new TaskStore(config.dbPath);
+  let called = 0;
+  const lifecycle = {
+    enabled: false,
+    prepareForWork() {
+      called += 1;
+    },
+    verifyIdentity() {
+      called += 1;
+    },
+    cleanupWorkloads() {
+      called += 1;
+    },
+    collectFailureDiagnostics() {
+      called += 1;
+      return "";
+    },
+  };
+  const runner = scriptedRunner(db, async () => ({ finalText: "disabled ok" }));
+  const worker = new Worker({
+    config,
+    db,
+    runner,
+    logger: silentLogger,
+    pollIntervalMs: 5,
+    dockerLifecycle: lifecycle,
+  });
+  try {
+    worker.start();
+    const task = db.createTask("disabled mode task", null).task;
+    worker.notify();
+    const done = await waitForTaskRecord(db, task.id);
+    assert.equal(done.status, "done");
+    assert.equal(runner.contexts[0].composeProjectName, composeProjectNameForTask(null, task.id));
+    assert.equal(called, 0);
+  } finally {
+    await worker.shutdown();
+    db.close();
+    cleanupRoot(root);
+  }
+});
+
+test("MemberEnvironment disabled mode makes no Docker queries and exposes disabled state", async () => {
+  const root = makeTempRoot();
+  try {
+    const config = loadConfig(envFor(root, { API_TOKEN: "disabled-env-token" }));
+    let calls = 0;
+    const environment = new MemberEnvironment({
+      config,
+      logger: silentLogger,
+      runDocker: () => {
+        calls += 1;
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      socketIsSocket: () => true,
+    });
+    assert.equal(environment.enabled, false);
+    const snapshot = await environment.getEnvironment();
+    assert.equal(snapshot.state, "disabled");
+    assert.equal(snapshot.docker_access, "disabled");
+    assert.equal(snapshot.running_containers, null);
+    assert.equal(snapshot.memory_usage_bytes, null);
+    assert.equal(snapshot.error, null);
+    const list = await environment.listContainers();
+    assert.equal(list.state, "disabled");
+    assert.deepEqual(list.containers, []);
+    await assert.rejects(
+      () => environment.getContainerLogs("a".repeat(64), DEFAULT_LOG_TAIL),
+      (error) => error instanceof DockerEnvironmentError && error.status === 503,
+    );
+    assert.equal(calls, 0);
+  } finally {
+    cleanupRoot(root);
+  }
+});
+
+test("MemberEnvironment collects bounded engine status, containers and redacted logs with timeouts and stale fallback", async () => {
+  const root = makeTempRoot();
+  try {
+    const idA = "a".repeat(64);
+    const idB = "b".repeat(64);
+    const idC = "c".repeat(64);
+    const config = loadConfig(
+      envFor(root, {
+        API_TOKEN: "env-secret-token",
+        PROVIDER_API_KEY: "env-provider-secret",
+        GIT_SSH_KEY: "env-git-secret",
+        LESSON_REVIEW_HASH: "env-review-secret",
+        DOCKER_ACCESS: "isolated",
+        DOCKER_HOST: DOCKER_HOST_URL,
+        MEMBER_ROUTE: "qa",
+        DOCKER_ENVIRONMENT_TIMEOUT_MS: "1000",
+        DOCKER_ENVIRONMENT_REFRESH_MS: "15000",
+      }),
+    );
+    let fakeNow = 1_000_000;
+    let infoCalls = 0;
+    let psCalls = 0;
+    let statsCalls = 0;
+    let logsPayload = `hello env-secret-token env-provider-secret env-git-secret env-review-secret\u0000<script>alert(1)</script>\n`;
+    let psFailure = false;
+    const commands = [];
+    const runDocker = (args, options = {}) => {
+      commands.push({ args: [...args], timeoutMs: options.timeoutMs });
+      assert.ok(options.timeoutMs > 0 && options.timeoutMs <= 1000);
+      if (args[0] === "info") {
+        infoCalls += 1;
+        return {
+          status: 0,
+          stdout: '27.5.1|["factory.managed=true","factory.role=docker","factory.route=qa"]',
+          stderr: "",
+        };
+      }
+      if (args[0] === "ps") {
+        psCalls += 1;
+        if (psFailure) {
+          return {
+            status: 1,
+            stdout: "",
+            stderr: "ps failed env-provider-secret /run/factory-docker/docker.sock",
+          };
+        }
+        return {
+          status: 0,
+          stdout: [
+            `${idA}\tqa-web-1\trunning\tUp 2 minutes`,
+            `${idB}\tqa-db-1\trunning\tUp 1 minute`,
+            `${idC}\tqa-old-1\texited\tExited (0) 3 minutes ago`,
+          ].join("\n"),
+          stderr: "",
+        };
+      }
+      if (args[0] === "stats") {
+        statsCalls += 1;
+        return {
+          status: 0,
+          stdout: [
+            `${idA}\t140.00%\t3.2GiB / 8GiB`,
+            `${idB}\t10.00%\t200MiB / 8GiB`,
+          ].join("\n"),
+          stderr: "",
+        };
+      }
+      if (args[0] === "logs") {
+        return { status: 0, stdout: logsPayload, stderr: "" };
+      }
+      throw new Error(`unexpected docker command ${args.join(" ")}`);
+    };
+    const environment = new MemberEnvironment({
+      config,
+      logger: silentLogger,
+      runDocker,
+      socketIsSocket: () => true,
+      expectedSocketPath: DOCKER_SOCKET_PATH,
+      now: () => fakeNow,
+    });
+
+    const first = await environment.getEnvironment();
+    assert.equal(first.state, "ready");
+    assert.equal(first.docker_access, "isolated");
+    assert.equal(first.running_containers, 2);
+    assert.equal(first.containers_total, 3);
+    assert.equal(first.cpu_usage_cores, 1.5);
+    assert.equal(
+      first.memory_usage_bytes,
+      Math.round(3.2 * 1024 ** 3) + 200 * 1024 ** 2,
+    );
+    assert.equal(first.stale, false);
+    assert.equal(first.error, null);
+    assert.equal(infoCalls, 1);
+    assert.equal(psCalls, 1);
+    assert.equal(statsCalls, 1);
+
+    const cached = await environment.getEnvironment();
+    assert.equal(cached.state, "ready");
+    assert.equal(infoCalls, 1);
+    fakeNow += 20000;
+    const refreshed = await environment.getEnvironment();
+    assert.equal(refreshed.state, "ready");
+    assert.equal(infoCalls, 2);
+
+    const list = await environment.listContainers();
+    assert.equal(list.state, "ready");
+    assert.equal(list.containers.length, 3);
+    assert.deepEqual(Object.keys(list.containers[0]).sort(), ["id", "name", "state", "status"]);
+    assert.deepEqual(list.containers[0], {
+      id: idA,
+      name: "qa-web-1",
+      state: "running",
+      status: "Up 2 minutes",
+    });
+
+    const logs = await environment.getContainerLogs(idA.slice(0, 12), 50);
+    assert.equal(logs.container_id, idA);
+    assert.equal(logs.tail, 50);
+    assert.match(logs.content, /\[REDACTED\]/);
+    assert.ok(logs.content.includes("<script>alert(1)</script>"));
+    for (const secret of [
+      "env-secret-token",
+      "env-provider-secret",
+      "env-git-secret",
+      "env-review-secret",
+    ]) {
+      assert.ok(!logs.content.includes(secret), `logs leaked ${secret}`);
+    }
+    assert.ok(!logs.content.includes("\u0000"));
+    const logsCommand = commands.filter((entry) => entry.args[0] === "logs").at(-1);
+    assert.deepEqual(logsCommand.args, ["logs", "--tail", "50", idA]);
+
+    logsPayload = `START_${"x".repeat(MAX_LOG_BYTES + 1000)}_END_MARKER`;
+    const truncated = await environment.getContainerLogs(idA, MAX_LOG_TAIL);
+    assert.equal(truncated.truncated, true);
+    assert.ok(Buffer.byteLength(truncated.content, "utf8") <= MAX_LOG_BYTES);
+    assert.ok(truncated.content.endsWith("_END_MARKER"));
+    assert.ok(!truncated.content.includes("START_"));
+
+    for (const badId of ["bad", "a".repeat(11), "g".repeat(64), "../etc"]) {
+      assert.equal(isValidContainerId(badId), false);
+      await assert.rejects(
+        () => environment.getContainerLogs(badId, 10),
+        (error) => error instanceof DockerEnvironmentError && error.status === 400,
+      );
+    }
+    await assert.rejects(
+      () => environment.getContainerLogs("d".repeat(64), 10),
+      (error) => error instanceof DockerEnvironmentError && error.status === 404,
+    );
+    assert.equal(parseLogTailParam(null).value, DEFAULT_LOG_TAIL);
+    assert.equal(parseLogTailParam("").value, DEFAULT_LOG_TAIL);
+    assert.equal(parseLogTailParam("500").value, 500);
+    for (const invalid of ["0", "501", "-1", "abc", "1.5"]) {
+      assert.equal(parseLogTailParam(invalid).ok, false);
+    }
+    await assert.rejects(
+      () => environment.getContainerLogs(idA, MAX_LOG_TAIL + 1),
+      (error) => error instanceof DockerEnvironmentError && error.status === 400,
+    );
+
+    psFailure = true;
+    const stale = await environment.getEnvironment({ force: true });
+    assert.equal(stale.state, "stale");
+    assert.equal(stale.stale, true);
+    assert.equal(stale.running_containers, 2);
+    assert.equal(stale.cpu_usage_cores, 1.5);
+    assert.ok(stale.error);
+    assert.ok(!stale.error.includes("env-provider-secret"));
+    assert.ok(!stale.error.includes("/run/factory-docker"));
+    await assert.rejects(
+      () => environment.listContainers(),
+      (error) =>
+        error instanceof DockerEnvironmentError &&
+        error.status === 503 &&
+        !error.message.includes("env-provider-secret") &&
+        !error.message.includes("/run/factory-docker"),
+    );
+
+    assert.ok(
+      commands.every((entry) =>
+        ["info", "ps", "stats", "logs"].includes(entry.args[0]),
+      ),
+      "environment reads must never issue destructive or arbitrary Docker commands",
+    );
+
+    const startingEnv = new MemberEnvironment({
+      config,
+      logger: silentLogger,
+      runDocker: () => ({ status: 0, stdout: "", stderr: "" }),
+      socketIsSocket: () => false,
+      expectedSocketPath: DOCKER_SOCKET_PATH,
+    });
+    const starting = await startingEnv.getEnvironment();
+    assert.equal(starting.state, "starting");
+    assert.ok(!starting.error.includes("/run/factory-docker"));
+    await assert.rejects(
+      () => startingEnv.listContainers(),
+      (error) => error instanceof DockerEnvironmentError && error.status === 503,
+    );
+
+    const wrongRouteEnv = new MemberEnvironment({
+      config,
+      logger: silentLogger,
+      runDocker: () => ({
+        status: 0,
+        stdout: '27.5.1|["factory.managed=true","factory.role=docker","factory.route=other"]',
+        stderr: "",
+      }),
+      socketIsSocket: () => true,
+      expectedSocketPath: DOCKER_SOCKET_PATH,
+    });
+    const wrongRoute = await wrongRouteEnv.getEnvironment();
+    assert.equal(wrongRoute.state, "unavailable");
+    assert.ok(!wrongRoute.error.includes("/run/factory-docker"));
+    await assert.rejects(
+      () => wrongRouteEnv.listContainers(),
+      (error) => error instanceof DockerEnvironmentError && error.status === 503,
+    );
+
+    const hangingConfig = loadConfig(
+      envFor(root, {
+        DOCKER_ACCESS: "isolated",
+        DOCKER_HOST: DOCKER_HOST_URL,
+        MEMBER_ROUTE: "qa",
+        DOCKER_ENVIRONMENT_TIMEOUT_MS: "30",
+      }),
+    );
+    const hangingEnv = new MemberEnvironment({
+      config: hangingConfig,
+      logger: silentLogger,
+      runDocker: () => new Promise(() => {}),
+      socketIsSocket: () => true,
+      expectedSocketPath: DOCKER_SOCKET_PATH,
+    });
+    const started = Date.now();
+    const timedOut = await hangingEnv.getEnvironment();
+    assert.ok(Date.now() - started < 500);
+    assert.equal(timedOut.state, "unavailable");
+    assert.match(timedOut.error, /timed out/);
+    await assert.rejects(
+      () => hangingEnv.listContainers(),
+      (error) => error instanceof DockerEnvironmentError && error.status === 504,
+    );
+  } finally {
+    cleanupRoot(root);
+  }
+});
+
+test("Member HTTP environment, container and log endpoints stay bounded and do not break health, tasks, docs or lessons", async () => {
+  const root = makeTempRoot();
+  let server;
+  try {
+    const idA = "a".repeat(64);
+    const idB = "b".repeat(64);
+    const token = "http-env-api-token";
+    const config = loadConfig(
+      envFor(root, {
+        API_TOKEN: token,
+        PROVIDER_API_KEY: "http-provider-secret",
+        GIT_SSH_KEY: "http-git-secret",
+        DOCKER_ACCESS: "isolated",
+        DOCKER_HOST: DOCKER_HOST_URL,
+        MEMBER_ROUTE: "qa",
+        DOCKER_ENVIRONMENT_REFRESH_MS: "1",
+        DOCKER_ENVIRONMENT_TIMEOUT_MS: "1000",
+      }),
+    );
+    const db = new TaskStore(config.dbPath);
+    let psFailure = false;
+    let lastLogsArgs = null;
+    const runDocker = (args) => {
+      if (args[0] === "info") {
+        return {
+          status: 0,
+          stdout: '27.5.1|["factory.managed=true","factory.role=docker","factory.route=qa"]',
+          stderr: "",
+        };
+      }
+      if (args[0] === "ps") {
+        if (psFailure) {
+          return { status: 1, stdout: "", stderr: "docker ps failed http-provider-secret" };
+        }
+        return {
+          status: 0,
+          stdout: `${idA}\tweb\trunning\tUp 1 minute\n${idB}\tdb\texited\tExited (1) 2 minutes ago`,
+          stderr: "",
+        };
+      }
+      if (args[0] === "stats") {
+        return { status: 0, stdout: `${idA}\t75.00%\t512MiB / 1GiB`, stderr: "" };
+      }
+      if (args[0] === "logs") {
+        lastLogsArgs = [...args];
+        return {
+          status: 0,
+          stdout: `web log token=${token} provider=http-provider-secret git=http-git-secret <b>UNSAFE</b>\n`,
+          stderr: "",
+        };
+      }
+      throw new Error(`unexpected docker ${args.join(" ")}`);
+    };
+    const memberEnvironment = new MemberEnvironment({
+      config,
+      logger: silentLogger,
+      runDocker,
+      socketIsSocket: () => true,
+      expectedSocketPath: DOCKER_SOCKET_PATH,
+    });
+    const fakeLifecycle = {
+      enabled: false,
+      prepareForWork() {
+        return { containers: [], volumes: [], networks: [] };
+      },
+      verifyIdentity() {
+        return { route: "qa", version: "test" };
+      },
+      cleanupWorkloads() {
+        return { containers: [], volumes: [], networks: [] };
+      },
+      collectFailureDiagnostics() {
+        return "";
+      },
+    };
+    server = await startServer({
+      config,
+      db,
+      runner: new FakeRunner(db, silentLogger),
+      memberEnvironment,
+      dockerLifecycle: fakeLifecycle,
+      host: "127.0.0.1",
+      port: 0,
+      logger: silentLogger,
+    });
+
+    const noAuthEnv = await http(server.url, "/api/v1/environment");
+    assert.equal(noAuthEnv.status, 401);
+    const noAuthContainers = await http(server.url, "/api/v1/containers");
+    assert.equal(noAuthContainers.status, 401);
+    const noAuthLogs = await http(server.url, `/api/v1/containers/${idA}/logs`);
+    assert.equal(noAuthLogs.status, 401);
+    assert.equal(
+      (await http(server.url, "/api/v1/environment", { method: "POST", token })).status,
+      405,
+    );
+    assert.equal(
+      (await http(server.url, "/api/v1/containers", { method: "DELETE", token })).status,
+      405,
+    );
+
+    const environment = await http(server.url, "/api/v1/environment", { token });
+    assert.equal(environment.status, 200);
+    assert.equal(environment.json.state, "ready");
+    assert.equal(environment.json.running_containers, 1);
+    assert.equal(environment.json.containers_total, 2);
+    assert.equal(environment.json.memory_usage_bytes, 512 * 1024 ** 2);
+    assert.equal(environment.json.cpu_usage_cores, 0.75);
+
+    const containers = await http(server.url, "/api/v1/containers", { token });
+    assert.equal(containers.status, 200);
+    assert.equal(containers.json.containers.length, 2);
+    assert.deepEqual(Object.keys(containers.json.containers[0]).sort(), [
+      "id",
+      "name",
+      "state",
+      "status",
+    ]);
+
+    const logs = await http(server.url, `/api/v1/containers/${idA.slice(0, 12)}/logs?tail=50`, {
+      token,
+    });
+    assert.equal(logs.status, 200);
+    assert.equal(logs.json.container_id, idA);
+    assert.equal(logs.json.tail, 50);
+    assert.deepEqual(lastLogsArgs, ["logs", "--tail", "50", idA]);
+    assert.match(logs.json.content, /\[REDACTED\]/);
+    assert.ok(logs.json.content.includes("<b>UNSAFE</b>"));
+    for (const secret of [token, "http-provider-secret", "http-git-secret"]) {
+      assert.ok(!logs.text.includes(secret), `HTTP logs leaked ${secret}`);
+    }
+
+    const malformed = await http(server.url, "/api/v1/containers/not-an-id/logs", { token });
+    assert.equal(malformed.status, 400);
+    const missing = await http(server.url, `/api/v1/containers/${"d".repeat(64)}/logs`, { token });
+    assert.equal(missing.status, 404);
+    for (const invalidTail of ["0", "501", "abc"]) {
+      const response = await http(
+        server.url,
+        `/api/v1/containers/${idA}/logs?tail=${invalidTail}`,
+        { token },
+      );
+      assert.equal(response.status, 400, `tail=${invalidTail}`);
+    }
+    const maxTail = await http(
+      server.url,
+      `/api/v1/containers/${idA}/logs?tail=${MAX_LOG_TAIL}`,
+      { token },
+    );
+    assert.equal(maxTail.status, 200);
+    assert.deepEqual(lastLogsArgs.slice(0, 2), ["logs", "--tail"]);
+    assert.equal(lastLogsArgs[2], String(MAX_LOG_TAIL));
+
+    psFailure = true;
+    await sleep(5);
+    const failedEnvironment = await http(server.url, "/api/v1/environment", { token });
+    assert.equal(failedEnvironment.status, 200);
+    assert.equal(failedEnvironment.json.state, "stale");
+    assert.equal(failedEnvironment.json.running_containers, 1);
+    assert.ok(failedEnvironment.json.error);
+    assert.ok(!failedEnvironment.text.includes("http-provider-secret"));
+    const failedContainers = await http(server.url, "/api/v1/containers", { token });
+    assert.equal(failedContainers.status, 503);
+    assert.ok(!failedContainers.text.includes("http-provider-secret"));
+
+    assert.equal((await http(server.url, "/health")).status, 200);
+    const status = await http(server.url, "/api/v1/status", { token });
+    assert.equal(status.status, 200);
+    assert.equal(status.json.model_ready, true);
+    const tasks = await http(server.url, "/api/v1/tasks", { token });
+    assert.equal(tasks.status, 200);
+    assert.ok(Array.isArray(tasks.json));
+    const putProject = await http(server.url, "/api/v1/files/project-md", {
+      method: "PUT",
+      token,
+      body: { content: "# Project\nStill usable during Docker failure.\n" },
+    });
+    assert.equal(putProject.status, 200);
+    const getProject = await http(server.url, "/api/v1/files/project-md", { token });
+    assert.equal(getProject.status, 200);
+    assert.match(getProject.json.content, /Still usable during Docker failure/);
+    const lessons = await http(server.url, "/api/v1/lessons", { token });
+    assert.equal(lessons.status, 200);
+    assert.ok(Array.isArray(lessons.json));
+  } finally {
+    if (server) await server.close();
+    cleanupRoot(root);
+  }
+});
+
+test("Member HTTP environment endpoints report disabled Docker access without invoking Docker", async () => {
+  const root = makeTempRoot();
+  let server;
+  try {
+    const token = "disabled-http-token";
+    const config = loadConfig(
+      envFor(root, {
+        API_TOKEN: token,
+        DOCKER_ENVIRONMENT_TIMEOUT_MS: "1000",
+      }),
+    );
+    const db = new TaskStore(config.dbPath);
+    let calls = 0;
+    const memberEnvironment = new MemberEnvironment({
+      config,
+      logger: silentLogger,
+      runDocker: () => {
+        calls += 1;
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      socketIsSocket: () => true,
+    });
+    server = await startServer({
+      config,
+      db,
+      runner: new FakeRunner(db, silentLogger),
+      memberEnvironment,
+      host: "127.0.0.1",
+      port: 0,
+      logger: silentLogger,
+    });
+    const env = await http(server.url, "/api/v1/environment", { token });
+    assert.equal(env.status, 200);
+    assert.equal(env.json.state, "disabled");
+    assert.equal(env.json.docker_access, "disabled");
+    const containers = await http(server.url, "/api/v1/containers", { token });
+    assert.equal(containers.status, 200);
+    assert.equal(containers.json.state, "disabled");
+    assert.deepEqual(containers.json.containers, []);
+    const logs = await http(server.url, `/api/v1/containers/${"a".repeat(64)}/logs`, { token });
+    assert.equal(logs.status, 503);
+    assert.match(logs.json.error, /disabled/i);
+    assert.equal(calls, 0);
+  } finally {
+    if (server) await server.close();
     cleanupRoot(root);
   }
 });

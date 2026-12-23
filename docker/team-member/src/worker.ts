@@ -1,4 +1,5 @@
 import { errorMessage, redactSecrets, type AppConfig, type Logger } from "./config.js";
+import { DockerLifecycle, composeProjectNameForTask } from "./docker-lifecycle.js";
 import type { TaskRecord, TaskStore } from "./db.js";
 import type { Runner } from "./pi-runner.js";
 
@@ -26,11 +27,14 @@ export class Worker {
   private readonly runner: Runner;
   private readonly logger: Logger;
   private readonly pollIntervalMs: number;
+  private readonly dockerLifecycle: DockerLifecycle;
 
   private loopPromise: Promise<void> | null = null;
   private stopping = false;
   private current: ActiveTask | null = null;
   private wakeLoop: (() => void) | null = null;
+  private needsEngineRecovery = true;
+  private lastEngineError: string | null = null;
 
   constructor(options: {
     config: AppConfig;
@@ -38,12 +42,15 @@ export class Worker {
     runner: Runner;
     logger: Logger;
     pollIntervalMs?: number;
+    dockerLifecycle?: DockerLifecycle;
   }) {
     this.config = options.config;
     this.db = options.db;
     this.runner = options.runner;
     this.logger = options.logger;
     this.pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
+    this.dockerLifecycle =
+      options.dockerLifecycle ?? new DockerLifecycle({ config: this.config, logger: this.logger });
   }
 
   start(): void {
@@ -73,8 +80,42 @@ export class Worker {
     });
   }
 
+  private async prepareEngineBeforeWork(): Promise<boolean> {
+    if (!this.dockerLifecycle.enabled) return true;
+    try {
+      await this.dockerLifecycle.prepareForWork();
+      this.needsEngineRecovery = false;
+      if (this.lastEngineError) {
+        this.logger.info("Dedicated Docker engine is ready again");
+      }
+      this.lastEngineError = null;
+      return true;
+    } catch (error) {
+      const message = redactSecrets(errorMessage(error), this.config);
+      if (message !== this.lastEngineError) {
+        this.logger.error(
+          `Dedicated Docker engine unavailable; not accepting new work: ${message}`,
+        );
+      }
+      this.lastEngineError = message;
+      this.needsEngineRecovery = true;
+      return false;
+    }
+  }
+
   private async loop(): Promise<void> {
     while (!this.stopping) {
+      if (this.dockerLifecycle.enabled) {
+        const hasQueued = this.db.hasQueuedTask();
+        if (this.needsEngineRecovery || hasQueued) {
+          const ready = await this.prepareEngineBeforeWork();
+          if (!ready) {
+            await this.waitForWork(Math.max(this.pollIntervalMs, 250));
+            continue;
+          }
+        }
+      }
+
       let task: TaskRecord | null = null;
       try {
         task = this.db.claimNextQueuedTask();
@@ -108,11 +149,15 @@ export class Worker {
       resolveDone,
     };
     this.current = active;
+    const composeProjectName = composeProjectNameForTask(this.config.memberRoute, task.id);
 
+    let outcome: { finalText: string | null } | null = null;
+    let rawError: unknown = null;
     try {
-      const outcome = await this.runner.runTask({
+      outcome = await this.runner.runTask({
         taskId: task.id,
         message: task.message,
+        composeProjectName,
         signal: abortController.signal,
         onResult: (result) => {
           try {
@@ -122,25 +167,59 @@ export class Worker {
           }
         },
       });
+    } catch (error) {
+      rawError = error;
+    }
 
-      if (this.stopping) {
-        this.db.markInterrupted(task.id, "interrupted by server shutdown");
-      } else if (active.cancelRequested || abortController.signal.aborted) {
-        this.db.markCancelledRunning(task.id);
-      } else {
-        this.db.markDone(task.id, outcome.finalText ?? null);
+    const candidate = rawError as { finalText?: string | null } | null;
+    const finalText = typeof candidate?.finalText === "string" ? candidate.finalText : null;
+    const wasStopping = this.stopping;
+    const wasCancelled =
+      !wasStopping && (active.cancelRequested || abortController.signal.aborted);
+    const failed = rawError !== null && !wasStopping && !wasCancelled;
+
+    let diagnostics = "";
+    let cleanupError: string | null = null;
+    if (this.dockerLifecycle.enabled) {
+      if (failed || wasCancelled || wasStopping) {
+        try {
+          diagnostics = String(
+            (await this.dockerLifecycle.collectFailureDiagnostics()) || "",
+          );
+        } catch (error) {
+          diagnostics = `Dedicated Docker diagnostics unavailable: ${redactSecrets(
+            errorMessage(error),
+            this.config,
+          )}`;
+        }
       }
-    } catch (rawError) {
-      const candidate = rawError as { finalText?: string | null } | null;
-      const finalText = typeof candidate?.finalText === "string" ? candidate.finalText : null;
-      if (this.stopping) {
-        this.db.markInterrupted(task.id, "interrupted by server shutdown");
-      } else if (active.cancelRequested || abortController.signal.aborted) {
-        this.db.markCancelledRunning(task.id);
-      } else {
-        const error = redactSecrets(errorMessage(rawError), this.config);
+      try {
+        await this.dockerLifecycle.cleanupWorkloads();
+        this.needsEngineRecovery = false;
+      } catch (error) {
+        cleanupError = redactSecrets(errorMessage(error), this.config);
+        this.needsEngineRecovery = true;
+        this.logger.error(`Task ${task.id} Docker cleanup failed: ${cleanupError}`);
+      }
+    }
+
+    try {
+      if (wasStopping) {
+        this.db.markInterrupted(task.id, "interrupted by server shutdown", cleanupError);
+      } else if (wasCancelled) {
+        this.db.markCancelledRunning(task.id, cleanupError);
+      } else if (rawError !== null) {
+        let error = redactSecrets(errorMessage(rawError), this.config);
+        if (diagnostics) error = `${error}\n${diagnostics}`;
+        if (cleanupError) error = `${error}\nDocker cleanup failed: ${cleanupError}`;
         this.db.markFailed(task.id, error, finalText);
         this.logger.warn(`Task ${task.id} failed: ${error}`);
+      } else if (cleanupError) {
+        const error = `Docker cleanup failed: ${cleanupError}`;
+        this.db.markFailed(task.id, error, outcome?.finalText ?? null);
+        this.logger.warn(`Task ${task.id} cleanup failed: ${error}`);
+      } else {
+        this.db.markDone(task.id, outcome?.finalText ?? null);
       }
     } finally {
       if (this.current === active) this.current = null;

@@ -1,4 +1,12 @@
 import { proxyLessons } from './lessons.mjs';
+import {
+  isValidContainerId,
+  normalizeContainersPayload,
+  normalizeEnvironmentPayload,
+  normalizeLogsPayload,
+  parseLogTailParam,
+  redactKnownSecrets,
+} from './environment.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -198,6 +206,98 @@ async function fetchMemberDocument({
   }
 }
 
+async function fetchMemberApiJson({
+  gatewayUrl,
+  memberApiToken,
+  route,
+  suffix,
+  timeoutMs,
+  fetchImpl,
+}) {
+  const base = String(gatewayUrl || 'http://factory-nginx').replace(/\/+$/, '');
+  const url = `${base}/v1/${encodeURIComponent(route)}${suffix}`;
+  const headers = { Accept: 'application/json' };
+  if (typeof memberApiToken === 'string' && memberApiToken.length > 0) {
+    headers.Authorization = `Bearer ${memberApiToken}`;
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  timer.unref?.();
+  try {
+    const response = await fetchImpl(url, {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    if (text.length > 512 * 1024) {
+      return { status: 502, text: '', error: 'invalid member response' };
+    }
+    return { status: response.status, text };
+  } catch {
+    if (timedOut) {
+      return { status: null, text: '', timedOut: true };
+    }
+    return { status: null, text: '', networkError: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseJsonObject(text) {
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Invalid JSON maps to a bounded upstream error below.
+  }
+  return null;
+}
+
+function sendMemberApiFailure(res, upstream, headOnly, logger, route, kind) {
+  const status = upstream.status;
+  if (status === 404) {
+    sendJson(res, 404, { error: 'not found' }, headOnly);
+    return;
+  }
+  if (status === 400) {
+    sendJson(res, 400, { error: 'invalid request' }, headOnly);
+    return;
+  }
+  if (status === 405) {
+    res.setHeader('Allow', 'GET, HEAD');
+    sendJson(res, 405, { error: 'method not allowed' }, headOnly);
+    return;
+  }
+  if (status === 504 || upstream.timedOut) {
+    if (typeof logger.warn === 'function') {
+      logger.warn(`[factory-ui] member ${kind} timed out: route=${route}`);
+    }
+    sendJson(res, 504, { error: `member ${kind} request timed out` }, headOnly);
+    return;
+  }
+  if (status === 503) {
+    if (typeof logger.warn === 'function') {
+      logger.warn(`[factory-ui] member ${kind} unavailable: route=${route}`);
+    }
+    sendJson(res, 503, { error: `member ${kind} unavailable` }, headOnly);
+    return;
+  }
+  if (typeof logger.warn === 'function') {
+    logger.warn(
+      `[factory-ui] member ${kind} fetch failed: route=${route} status=${status ?? 'network'}`,
+    );
+  }
+  sendJson(res, 502, { error: `member ${kind} unavailable` }, headOnly);
+}
+
 export function createRequestHandler({
   snapshot,
   poller,
@@ -281,6 +381,117 @@ export function createRequestHandler({
 
       if (pathname === '/api/ui/status') {
         sendJson(res, 200, poller.getStatusSnapshot(), headOnly);
+        return;
+      }
+
+      const environmentMatch =
+        /^\/api\/ui\/members\/([^/]+)\/environment\/?$/.exec(pathname);
+      if (environmentMatch) {
+        const route = decodePathSegment(environmentMatch[1]);
+        if (route === null || !snapshot.hasMember(route)) {
+          sendJson(res, 404, { error: 'not found' }, headOnly);
+          return;
+        }
+        const upstream = await fetchMemberApiJson({
+          gatewayUrl,
+          memberApiToken: resolvedMemberApiToken,
+          route,
+          suffix: '/environment',
+          timeoutMs: documentTimeoutMs,
+          fetchImpl,
+        });
+        if (upstream.status !== 200) {
+          sendMemberApiFailure(res, upstream, headOnly, logger, route, 'environment');
+          return;
+        }
+        const parsed = parseJsonObject(upstream.text);
+        if (!parsed) {
+          sendJson(res, 502, { error: 'invalid member environment response' }, headOnly);
+          return;
+        }
+        const body = normalizeEnvironmentPayload(parsed);
+        const secrets = [resolvedMemberApiToken, reviewKey, uiPass, token].filter(Boolean);
+        if (body.error) body.error = redactKnownSecrets(body.error, secrets);
+        sendJson(res, 200, body, headOnly);
+        return;
+      }
+
+      const containersMatch =
+        /^\/api\/ui\/members\/([^/]+)\/containers\/?$/.exec(pathname);
+      if (containersMatch) {
+        const route = decodePathSegment(containersMatch[1]);
+        if (route === null || !snapshot.hasMember(route)) {
+          sendJson(res, 404, { error: 'not found' }, headOnly);
+          return;
+        }
+        const upstream = await fetchMemberApiJson({
+          gatewayUrl,
+          memberApiToken: resolvedMemberApiToken,
+          route,
+          suffix: '/containers',
+          timeoutMs: documentTimeoutMs,
+          fetchImpl,
+        });
+        if (upstream.status !== 200) {
+          sendMemberApiFailure(res, upstream, headOnly, logger, route, 'containers');
+          return;
+        }
+        const parsed = parseJsonObject(upstream.text);
+        if (!parsed) {
+          sendJson(res, 502, { error: 'invalid member containers response' }, headOnly);
+          return;
+        }
+        const body = normalizeContainersPayload(parsed);
+        const secrets = [resolvedMemberApiToken, reviewKey, uiPass, token].filter(Boolean);
+        if (body.error) body.error = redactKnownSecrets(body.error, secrets);
+        sendJson(res, 200, body, headOnly);
+        return;
+      }
+
+      const containerLogsMatch =
+        /^\/api\/ui\/members\/([^/]+)\/containers\/([^/]+)\/logs\/?$/.exec(pathname);
+      if (containerLogsMatch) {
+        const route = decodePathSegment(containerLogsMatch[1]);
+        if (route === null || !snapshot.hasMember(route)) {
+          sendJson(res, 404, { error: 'not found' }, headOnly);
+          return;
+        }
+        const id = decodePathSegment(containerLogsMatch[2]);
+        if (id === null || !isValidContainerId(id)) {
+          sendJson(res, 400, { error: 'invalid container id' }, headOnly);
+          return;
+        }
+        const tailResult = parseLogTailParam(url.searchParams.get('tail'));
+        if (!tailResult.ok) {
+          sendJson(res, 400, { error: tailResult.error }, headOnly);
+          return;
+        }
+        const upstream = await fetchMemberApiJson({
+          gatewayUrl,
+          memberApiToken: resolvedMemberApiToken,
+          route,
+          suffix: `/containers/${id}/logs?tail=${tailResult.value}`,
+          timeoutMs: documentTimeoutMs,
+          fetchImpl,
+        });
+        if (upstream.status !== 200) {
+          sendMemberApiFailure(res, upstream, headOnly, logger, route, 'container logs');
+          return;
+        }
+        const parsed = parseJsonObject(upstream.text);
+        if (!parsed) {
+          sendJson(res, 502, { error: 'invalid member log response' }, headOnly);
+          return;
+        }
+        const secrets = [resolvedMemberApiToken, reviewKey, uiPass, token].filter(Boolean);
+        const normalized = normalizeLogsPayload(parsed, id, tailResult.value);
+        const redactedContent = redactKnownSecrets(normalized.content, secrets);
+        const body = normalizeLogsPayload(
+          { ...normalized, content: redactedContent },
+          id,
+          tailResult.value,
+        );
+        sendJson(res, 200, body, headOnly);
         return;
       }
 

@@ -9,12 +9,44 @@ The manager starts one container per team member, passes setup env vars and an i
 Build context is this directory:
 
 ```bash
+# Default slim profile (standalone default)
 docker build -t team-member:phase1 docker/team-member
+
+# Debian Full runtime profile
+docker build --build-arg RUNTIME_IMAGE=node:24-bookworm \
+  -t team-member:debian-full docker/team-member
 ```
 
-- Base image: `node:24-bookworm-slim`.
+- Runtime profiles: `default` (`RUNTIME_IMAGE=node:24-bookworm-slim`, local tag
+  `team-member:local`) and `debian-full` (`RUNTIME_IMAGE=node:24-bookworm`, local tag
+  `team-member:debian-full`). The compiler stage stays on `node:24-bookworm-slim` for
+  both profiles. Standalone builds without `--build-arg` use the slim default.
 - Runtime apt packages: `bash ca-certificates curl jq ripgrep git openssh-client`.
+- Docker client tooling (Docker CLI `27.5.1`, Buildx `0.19.0` and Compose plugin
+  `2.32.4`) is a separate optional layer controlled by `INSTALL_DOCKER` (default
+  `0`). The installer builds profiles/parents with `--build-arg INSTALL_DOCKER=1`
+  only when at least one member using that image has `docker_access: isolated`; a
+  profile shared by disabled and enabled members is built once with the layer and
+  disabled members still receive no socket or daemon access. Build enabled images
+  explicitly with `docker build --build-arg INSTALL_DOCKER=1 -t team-member:local
+  docker/team-member` (or the same plus `RUNTIME_IMAGE=node:24-bookworm` for
+  `debian-full`). Custom images extending an enabled built-in image inherit the
+  tooling; the installer preflights Docker/Buildx/Compose before replacing any
+  member.
+- Every built-in member profile includes Node 24, Pi, the entrypoint, health check
+  and runtime files regardless of the Docker client layer.
+- Custom member images may extend `team-member:local` or `team-member:debian-full`
+  (for example from `images/<name>/Dockerfile` with build context `images/<name>/`).
+  Keep the factory entrypoint as the actual first `ENTRYPOINT` executable
+  (`/usr/local/bin/docker-entrypoint.sh`), health check, root-compatible user,
+  Node 24, Pi and `/app` runtime files. The installer preflights these properties
+  before replacing members; compatibility checks do not establish that a custom
+  recipe is trusted.
 - Runtime app deps are installed with `npm ci --omit=dev` (pinned Pi SDK and `playwright` `1.66.1`; no MCP SDK).
+- The default runtime stays lightweight: Chromium's Debian system libraries are
+  not baked into the image. The entrypoint installs them only when `PLAYWRIGHT=1`;
+  if a `/data/playwright` browser cache was preserved across a profile change it
+  runs `playwright install-deps chromium` without re-downloading the browser.
 - Source is TypeScript compiled in a separate build stage into `dist/`.
 - Image contains the `pi` CLI on `PATH`, fixed `WORKDIR /workspace`, `VOLUME /data`, `EXPOSE 8080`, and a healthcheck against `/health`.
 
@@ -50,12 +82,17 @@ docker run -d --name member \
 | `MODEL` | — | Model id for that provider. Required to execute tasks. |
 | `PROVIDER_API_KEY` | — | Runtime API key passed to Pi via `ModelRuntime.setRuntimeApiKey`. Required to execute tasks. |
 | `PLAYWRIGHT` | `0` | `1` = install/reuse Chromium under `/data/playwright` at startup (`--with-deps`). |
+| `DOCKER_ACCESS` | `disabled` | `disabled` or `isolated`; only `isolated` explains the dedicated engine in the member prompt and expects the route socket. |
+| `MEMBER_ROUTE` | — | Route name set by the installer; the worker verifies it against the dedicated engine's daemon labels before cleanup. |
+| `DOCKER_HOST` | — | Explicit member socket, e.g. `unix:///run/factory-docker/docker.sock`, set by the installer only for `docker_access: isolated`. |
 | `GIT_ACCESS` | `0` | `1` = git allowed (SSH key setup, safe.directory, optional clone); `0` = `git` PATH shim denies access. |
 | `GIT_SSH_KEY` | — | Base64-encoded PEM or raw PEM private key (used only when `GIT_ACCESS=1`). Installed to `/data/ssh/id_key` mode `0600`. |
 | `GIT_SSH_KEY_FILE` | — | Path to a private key file inside the container (alternative to `GIT_SSH_KEY`, used only when `GIT_ACCESS=1`). Copied to `/data/ssh/id_key` mode `0600`. |
 | `GIT_REPO` | — | Clone URL cloned into `/workspace` only if `GIT_ACCESS=1` and `/workspace` is empty. Ignored with a warning when `GIT_ACCESS=0`. |
 | `LESSON_REVIEW_HASH` | — | Installer-provided digest of the UI review credential. Reviews are disabled without it. |
 | `API_TOKEN` | — | Bearer token for `/api/v1/*`. If unset/empty, every `/api/v1/*` request returns `503` (no open mode). |
+| `DOCKER_ENVIRONMENT_TIMEOUT_MS` | `3000` | Per-request deadline for read-only dedicated-engine environment/container/log queries. |
+| `DOCKER_ENVIRONMENT_REFRESH_MS` | `10000` | Cache lifetime for successful environment summary responses. |
 | `INSTRUCTION_FILE` | — | Path inside container to the role instruction file. Copied to `/data/pi-agent/AGENTS.md` only when that persistent file is missing (existing API edits are preserved on restart); missing file fails startup fast. |
 | `PROJECT_FILE` | — | Agent-facing project description path (installed members use `/var/project.md`). When set, the entrypoint makes it a symlink to `/data/docs/project.md` and validates it is readable; pointer line `Project details are available in <PROJECT_FILE>` is normalized into `AGENTS.md`. |
 | `TASKS_GUIDE_FILE` | — | Agent-facing task/result guide path (installed members use `/var/how_to_work_with_tasks.md`). When set, symlinked to `/data/docs/how_to_work_with_tasks.md` and validated; adds `Please read how to work with tasks here: <TASKS_GUIDE_FILE>` before the project pointer line. |
@@ -70,8 +107,10 @@ Notes:
 - Missing or invalid model configuration does not prevent startup: `/health` works, `GET /api/v1/status` reports `model_ready: false`, and submitted tasks fail with a clear `task.error`.
 - `GIT_ACCESS=0` skips key/known_hosts setup and clone, and creates a `git` shim under `/opt/no-git` prepended to `PATH` (plus a `/usr/local/bin/git` symlink so later `docker exec` commands also fail). The image cannot hide a `.git` directory or credentials mounted into `/workspace`.
 - `GIT_ACCESS=1` installs the SSH key (if provided), prepares `/data/ssh/known_hosts` for `github.com`, `gitlab.com`, and `bitbucket.org` via `ssh-keyscan` (best effort), sets `GIT_SSH_COMMAND` with `IdentitiesOnly=yes` / `UserKnownHostsFile` / `StrictHostKeyChecking=accept-new`, adds `safe.directory` for the workspace, sets default commit identity if absent, and clones `GIT_REPO` into an empty workspace. A populated workspace is never overwritten.
-- `PLAYWRIGHT=1` exports `PLAYWRIGHT_BROWSERS_PATH=$DATA_DIR/playwright` and, if `.ready` is absent, runs `npx --no-install playwright install --with-deps chromium`; on success it writes `.ready`. On failure it logs the error and the server continues with `playwright_ready: false`. Subsequent starts with the same `/data` reuse the cache.
+- `PLAYWRIGHT=1` exports `PLAYWRIGHT_BROWSERS_PATH=$DATA_DIR/playwright` and, if `.ready` is absent, installs Chromium with `--with-deps` when this image has not yet installed the libraries; on success it writes `.ready` and a container-local `/etc/team-member/playwright-deps.ready` marker. If the cache already exists but the current image lacks the library marker (for example after a profile change), the entrypoint runs `playwright install-deps chromium` once. `PLAYWRIGHT=0` skips all Chromium library/browser installation. On failure it logs the error and the server continues with `playwright_ready: false`. Subsequent starts with the same container image and `/data` reuse the cache and libraries.
 - Persistent state is kept under `/data`; workspace files live under `/workspace`. Per-container document copies live at `/data/docs/project.md`, `/data/docs/how_to_work_with_tasks.md`, and `/data/pi-agent/AGENTS.md`.
+- `DOCKER_ACCESS=isolated` is an access grant only; it never mounts or exposes the host Docker socket. The installer starts a dedicated privileged Docker-in-Docker companion per route and shares only a per-route Unix socket with the member (`DOCKER_HOST=unix:///run/factory-docker/docker.sock`), with outer/member limits from `resources` and `docker_resources` (`--cpus`/`--memory`) and route-specific daemon labels (`factory.managed=true`, `factory.role=docker`, `factory.route=<route>`, reported by inner `docker info --format '{{json .Labels}}'` as a string array). The same member workspace is mounted at `/workspace` in both containers. The member prompt explains the dedicated engine, workspace-relative Compose bind mounts, `http://docker:3000` reachability for a project publishing port 3000 inside the engine, and keeping project-specific environment values out of Compose interpolation/build arguments. A dedicated engine separates project resources but cannot safely contain hostile workloads; use it only for trusted local projects.
+- Task shell environment and cleanup: every task gets a unique valid `COMPOSE_PROJECT_NAME` (`factory-<route>-<task>`), and isolated task shells receive explicit `DOCKER_HOST`/`DOCKER_ACCESS=isolated`; disabled shells have `DOCKER_HOST` removed. The task `bash` spawn hook strips `DOCKER_CONTEXT` and factory credentials from the inherited shell environment (provider/model/API/Git-key/review names and secret-like keys) while the server process keeps its own model credentials and Git configuration. Before accepting work the worker verifies engine readiness and exact daemon identity on the expected Unix socket (`.Labels` is a string array; required labels `factory.managed=true`, `factory.role=docker`, `factory.route=<route>` must be present, exact and non-conflicting) and cleans abandoned workloads; identity is rejected before any destructive cleanup command. After every outcome (success, failure, cancellation, shutdown, crash recovery) it collects bounded, redacted failure diagnostics before removing all task containers (`rm -f -v`), named/anonymous volumes and non-builtin networks inside that dedicated engine—including standalone containers and overridden Compose names. `/workspace`, `/data`, images and build cache are preserved; no host-wide prune is used. Cleanup/identity errors fail closed and are surfaced in logs and task error text while cancellation/interruption statuses are preserved. Crash recovery repeats verification/cleanup before queued work is claimed.
 - `PROJECT_SEED_FILE` (installed as `/seed/PROJECT.md`, read-only host `PROJECT.md` seed) seeds `/data/docs/project.md` only when missing; `PROJECT_FILE` (`/var/project.md`) is a symlink to that copy. The entrypoint normalizes `AGENTS.md` with the pointer line `Project details are available in /var/project.md` after a blank line, without embedding `PROJECT.md` content.
 - `TASKS_GUIDE_SEED_FILE` (installed as `/seed/how_to_work_with_tasks.md`) seeds `/data/docs/how_to_work_with_tasks.md` only when missing; `TASKS_GUIDE_FILE` (`/var/how_to_work_with_tasks.md`) is a symlink to that copy. The entrypoint puts `Please read how to work with tasks here: /var/how_to_work_with_tasks.md` before the project pointer line, separated by a blank line, with no duplicate pointers and a trailing newline. Legacy standalone runs without seed env still work with directly mounted `/var/...` files.
 
@@ -90,8 +129,8 @@ Notes:
 - Context isolation: `DefaultResourceLoader` is built with `noContextFiles: true` (and extensions/skills/prompt templates/themes disabled), and `agentsFilesOverride` injects only the staged `$DATA_DIR/pi-agent/AGENTS.md`. A manager/project `AGENTS.md` in `/workspace` is never loaded.
 - Instruction reload: because each task builds a fresh resource loader/session from the current `/data/pi-agent/AGENTS.md`, document API edits (for example `PUT .../agents-md`) apply automatically to the next task; no session reset or container restart is required. A running task may finish with its starting instructions.
 - Base system prompt (`src/prompts.ts`) explains the member role, workspace, non-interactive constraint, and `report_result`.
-- Active tools: Pi defaults `read`, `bash`, `edit`, `write` plus custom `report_result({ outcome, summary, artifacts?, lesson_candidates? })`. Calling `report_result` stores JSON on the current task row. If never called, `result` stays `null` and `final_text` still stores the last assistant text.
-- One task runs at a time.
+- Active tools: Pi defaults `read`, `bash`, `edit`, `write` plus custom `report_result({ outcome, summary, artifacts?, lesson_candidates? })`; the `bash` tool is overridden with a spawn hook that applies the per-task sanitized environment (`COMPOSE_PROJECT_NAME`, explicit `DOCKER_HOST` for isolated members, no factory credentials). Calling `report_result` stores JSON on the current task row. If never called, `result` stays `null` and `final_text` still stores the last assistant text.
+- One task runs at a time; the worker checks/recoveries the dedicated engine before claiming queued work and cleans workload resources after each task outcome.
 
 ## SQLite
 
@@ -162,6 +201,9 @@ Auth: `Authorization: Bearer <API_TOKEN>` on every `/api/v1/*` request.
 | `GET` | `/api/v1/tasks/:id/wait?timeout=30` | Long-poll up to `60s` (default `30`, seconds; values clamped to `60`; negative/invalid → `400`) until the task is terminal or timeout. Always `200` with the current task record from DB for an existing task; `404` if unknown. Clients loop while status is `queued`/`running`. |
 | `POST` | `/api/v1/tasks/:id/cancel` | Requests cancellation and returns the task record (`404` if unknown). A queued task becomes `cancelled`; a running task aborts the active Pi run and becomes `cancelled`; terminal tasks are returned unchanged. |
 | `GET` | `/api/v1/status` | Member status (no secrets): `model_ready`, `provider`, `model`, `git_access`, `playwright_enabled`, `playwright_ready`, `busy`, `current_task_id`, `queue_counts` (`queued/running/done/failed/cancelled/interrupted`), top-level `queued`/`running` counts, `session_id` (latest/current Pi session id), `workspace`, `uptime` (seconds). |
+| `GET` | `/api/v1/environment` | Read-only dedicated-engine summary: `state` (`disabled/starting/ready/unavailable/stale`), `docker_access`, `running_containers`, `containers_total`, aggregate `memory_usage_bytes`, aggregate `cpu_usage_cores`, `stale`, timestamps and optional safe error text. Disabled members return immediately without Docker commands. |
+| `GET` | `/api/v1/containers` | Read-only container summaries from this member's dedicated engine only: `id`, `name`, `state`, `status` (at most 100 displayed, no raw inspect/env). Disabled returns an empty disabled state. |
+| `GET` | `/api/v1/containers/:id/logs?tail=100` | Bounded redacted log tail for a validated container ID (12-64 lowercase hex) belonging to this member's engine. `tail` is 1-500 (default 100), output is capped at 64 KiB, secrets are redacted, control/NUL characters removed; logs are untrusted text (project data may be sensitive). Malformed IDs/tails → `400`, unknown/other-route container → `404`, disabled → `503`. |
 | `POST` | `/api/v1/session/reset` | Creates and stores a fresh Pi session id (old session files kept under `/data`); returns `200 {"session_id":"..."}`. Returns `409` while a task is running. Tasks always run in fresh sessions regardless. |
 | `GET` | `/api/v1/lessons` | Lists this member’s pending, approved and rejected candidates, newest first. |
 | `POST` | `/api/v1/lessons/:id/review` | Requires `X-Lesson-Review-Key` from the UI backend as well as bearer auth. Accepts `status` (approved or rejected) and `severity` (normal, important or critical). |
@@ -174,6 +216,8 @@ Auth: `Authorization: Bearer <API_TOKEN>` on every `/api/v1/*` request.
 
 See [Lesson review](../../TECH_DETAILS.md#lesson-review) for publication paths and retry behavior.
 The server rebuilds the critical lessons block from approved database records on role updates.
+
+Environment/container/log notes: these read-only routes use the same bearer auth/503 behavior and never expose raw inspect output, environment variables, Dockerfile contents, host paths or the Docker socket. They only run asynchronous timeout-bounded read-only Docker commands (`info`, `ps`, `stats --no-stream`, `logs --tail`) after verifying the dedicated engine's route-specific labels on `DOCKER_HOST`; no shell, arbitrary Docker command, container start/stop/exec or prune is possible through them. Successful environment summaries are cached for `DOCKER_ENVIRONMENT_REFRESH_MS`; after a failed refresh a previous successful result is returned with `state: stale`. Aggregate workload memory/CPU covers running containers in that member's engine; configured limits live in the installer snapshot, not the member.
 
 Document API notes: all `/api/v1/files/:kind` routes use the same bearer auth/503 behavior; only `GET`/`PUT` are allowed (`405` otherwise); unknown kind returns `404`; `PUT` body must be a JSON object with string `content`, valid UTF-8 without NUL bytes, non-empty/non-whitespace-only (for `agents-md` checked after stripping canonical pointer lines), and at most 256 KiB (`413`); writes use temp file + rename mode `0644`; errors are JSON `{"error":"..."}`; content and tokens are never logged. Document API paths map through nginx from `/v1/<route>/files/...` to `/api/v1/files/...`.
 
@@ -202,4 +246,4 @@ npm test
 
 `test/smoke.mjs` is an HTTP-level and unit smoke suite with no real model calls. Most lifecycle tests use an injected fake Pi runner; integration tests run the real `PiRunner`/SDK loop against a local mock OpenAI-compatible HTTP endpoint (via `models.json`) to verify `report_result`, staged-instruction prompt injection, model workspace-`AGENTS.md` exclusion, fresh per-task sessions with no cross-task conversation history, session id persistence across restart, and automatic instruction reload after `PUT .../agents-md` without session reset/restart. The suite also covers config validation, SQLite migrations/queries/recovery, auth (unset token, missing/wrong token), request validation, task lifecycle (queued → running → done/failed/cancelled/interrupted), idempotency, DB-as-source-of-truth verification, wait timeout, queued/running cancellation, session reset and meta persistence, restart resume/interruption behavior, missing/invalid model handling, secret redaction, and the document API (auth/methods/validation/limits/pointer idempotency/missing docs/per-container isolation/no content or token leakage).
 
-A real-provider end-to-end task requires valid provider credentials and is intentionally not part of the default smoke suite.
+A real-provider end-to-end task requires valid provider credentials and is intentionally not part of the default smoke suite. Unit fixtures also cover task shell sanitization/Compose names, daemon identity/socket checks, cleanup ordering and failures, cancellation/shutdown/startup-recovery outcomes, disabled mode, and the read-only environment/container/log APIs (disabled/unreachable/wrong-route/malformed IDs, timeouts, log bounds/redaction, stale fallback and health/docs/tasks/lessons availability during Docker failures); see `tools/install/docker-smoke.mjs` (opt-in, privileged) for the disposable Docker lifecycle smoke test.

@@ -316,17 +316,37 @@ fi
 # 4. Playwright runtime installation, cached under /data.
 if [[ "${PLAYWRIGHT}" == "1" ]]; then
   export PLAYWRIGHT_BROWSERS_PATH="${DATA_DIR}/playwright"
+  PLAYWRIGHT_DEPS_MARKER="/etc/team-member/playwright-deps.ready"
   mkdir -p "${PLAYWRIGHT_BROWSERS_PATH}"
   if [[ ! -f "${PLAYWRIGHT_BROWSERS_PATH}/.ready" ]]; then
     log "Installing Playwright Chromium into ${PLAYWRIGHT_BROWSERS_PATH}"
-    if (cd /app && npx --no-install playwright install --with-deps chromium); then
+    if [[ -f "${PLAYWRIGHT_DEPS_MARKER}" ]]; then
+      install_playwright_cmd=(npx --no-install playwright install chromium)
+    else
+      install_playwright_cmd=(npx --no-install playwright install --with-deps chromium)
+    fi
+    if (cd /app && "${install_playwright_cmd[@]}"); then
       touch "${PLAYWRIGHT_BROWSERS_PATH}/.ready"
+      mkdir -p "$(dirname "${PLAYWRIGHT_DEPS_MARKER}")" 2>/dev/null || true
+      touch "${PLAYWRIGHT_DEPS_MARKER}" 2>/dev/null || true
       log "Playwright Chromium installation complete"
     else
       warn "Playwright Chromium installation failed; continuing with playwright_ready=false"
     fi
   else
     log "Playwright Chromium cache is already ready at ${PLAYWRIGHT_BROWSERS_PATH}"
+    # The current image may not carry the library marker yet (for example after
+    # a profile change); ensure them once even when the browser cache is preserved.
+    if [[ ! -f "${PLAYWRIGHT_DEPS_MARKER}" ]]; then
+      log "Ensuring Playwright system libraries for this image"
+      if (cd /app && npx --no-install playwright install-deps chromium); then
+        mkdir -p "$(dirname "${PLAYWRIGHT_DEPS_MARKER}")" 2>/dev/null || true
+        touch "${PLAYWRIGHT_DEPS_MARKER}" 2>/dev/null || true
+        log "Playwright system libraries ready"
+      else
+        warn "Playwright system library installation failed; continuing with cached browser"
+      fi
+    fi
   fi
 else
   unset PLAYWRIGHT_BROWSERS_PATH || true

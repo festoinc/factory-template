@@ -1,3 +1,10 @@
+import {
+  disabledEnvironment,
+  mergeEnvironmentStale,
+  normalizeEnvironmentPayload,
+  unavailableEnvironment,
+} from './environment.mjs';
+
 export const DEFAULT_POLL_INTERVAL_MS = 60000;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
 const TASK_MESSAGE_PREVIEW_MAX = 200;
@@ -152,7 +159,7 @@ export function initialMemberResult(member) {
     health: 'unreachable',
     reachable: false,
     error: 'Status has not been polled yet',
-    errors: { health: null, status: null, task: null },
+    errors: { health: null, status: null, task: null, environment: null },
     health_ok: false,
     status_ok: false,
     busy: null,
@@ -176,7 +183,50 @@ export function initialMemberResult(member) {
     lastChecked: null,
     lastSuccessAt: null,
     updatedAt: null,
+    environment:
+      member.docker_access === 'isolated'
+        ? {
+            ...unavailableEnvironment(null),
+            state: 'starting',
+            error: null,
+          }
+        : disabledEnvironment(),
   };
+}
+
+function resolveMemberDockerAccess(member) {
+  return member && member.docker_access === 'isolated' ? 'isolated' : 'disabled';
+}
+
+function resolveEnvironmentFromResponse(dockerAccess, envRes) {
+  if (dockerAccess === 'disabled') return disabledEnvironment();
+  if (envRes && envRes.status === 200) {
+    try {
+      const parsed = JSON.parse(envRes.text);
+      if (isPlainObject(parsed)) {
+        return normalizeEnvironmentPayload(parsed);
+      }
+      return unavailableEnvironment('Invalid member environment response');
+    } catch {
+      return unavailableEnvironment('Invalid JSON from member environment endpoint');
+    }
+  }
+  if (envRes && envRes.status !== null) {
+    if (envRes.status === 404) {
+      return unavailableEnvironment('Member environment endpoint unavailable');
+    }
+    if (envRes.status === 503) {
+      return unavailableEnvironment('Dedicated Docker environment unavailable');
+    }
+    if (envRes.status === 504) {
+      return unavailableEnvironment('Docker environment request timed out');
+    }
+    return unavailableEnvironment('Member environment endpoint unavailable');
+  }
+  if (envRes && /timed out/i.test(envRes.error || '')) {
+    return unavailableEnvironment('Docker environment request timed out');
+  }
+  return unavailableEnvironment('Member environment unavailable');
 }
 
 export async function pollMember(member, options) {
@@ -190,13 +240,19 @@ export async function pollMember(member, options) {
   const auth = authHeaders(token);
   const checkedAt = nowIso();
 
-  const [healthRes, statusRes] = await Promise.all([
+  const dockerAccess = resolveMemberDockerAccess(member);
+  const [healthRes, statusRes, envRes] = await Promise.all([
     fetchEndpoint(`${base}/health`, {}, { timeoutMs, signal }),
     fetchEndpoint(`${base}/status`, auth, { timeoutMs, signal }),
+    dockerAccess === 'isolated'
+      ? fetchEndpoint(`${base}/environment`, auth, { timeoutMs, signal })
+      : Promise.resolve(null),
   ]);
+  const environment = resolveEnvironmentFromResponse(dockerAccess, envRes);
 
   const gatewayResponded = healthRes.status !== null || statusRes.status !== null;
-  const errors = { health: null, status: null, task: null };
+  const errors = { health: null, status: null, task: null, environment: null };
+  if (environment.error) errors.environment = environment.error;
 
   const healthOk = healthRes.status === 200;
   if (!healthOk) {
@@ -229,6 +285,7 @@ export async function pollMember(member, options) {
     ...baseResult,
     lastChecked: checkedAt,
     errors,
+    environment,
   };
 
   if (!healthOk || !statusOk || !status) {
@@ -314,6 +371,7 @@ export class StatusPoller {
           route: member.route,
           docker_name: member.docker_name ?? `factory-${member.route}`,
           model: member.model ?? null,
+          docker_access: member.docker_access === 'isolated' ? 'isolated' : 'disabled',
         }))
       : [];
     this.gatewayUrl = options.gatewayUrl || 'http://factory-nginx';
@@ -384,6 +442,10 @@ export class StatusPoller {
         if (!snapshot.lastSuccessAt && previous && previous.lastSuccessAt) {
           snapshot.lastSuccessAt = previous.lastSuccessAt;
         }
+        snapshot.environment = mergeEnvironmentStale(
+          previous && previous.environment,
+          snapshot.environment,
+        );
         snapshot.updatedAt = snapshot.lastSuccessAt || snapshot.lastChecked;
         this.results.set(snapshot.route, snapshot);
       }
@@ -484,6 +546,7 @@ export class StatusPoller {
         flags: { ...entry.flags },
         queue_counts: entry.queue_counts ? { ...entry.queue_counts } : null,
         current_task: entry.current_task ? { ...entry.current_task } : null,
+        environment: entry.environment ? { ...entry.environment } : disabledEnvironment(),
       }));
     return {
       lastUpdated: this.lastUpdated,

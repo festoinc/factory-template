@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { createAgentSession } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, createBashTool } from "@earendil-works/pi-coding-agent";
 import { DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -10,10 +10,13 @@ import { errorMessage, redactSecrets, type AppConfig, type Logger } from "./conf
 import { parseCandidates, SEVERITIES, type Candidate } from "./lessons.js";
 import type { TaskStore } from "./db.js";
 import { buildMemberSystemPrompt } from "./prompts.js";
+import { composeProjectNameForTask } from "./docker-lifecycle.js";
+import { sanitizeTaskShellEnvironment } from "./task-environment.js";
 
 export interface TaskRunContext {
   taskId: string;
   message: string;
+  composeProjectName?: string;
   signal: AbortSignal;
   onResult: (result: unknown) => void;
 }
@@ -32,6 +35,15 @@ export interface Runner {
 }
 
 export const SESSION_META_KEY = "pi_session_id";
+
+export function createTaskBashTool(config: AppConfig, composeProjectName: string) {
+  return createBashTool(config.workspace, {
+    spawnHook: (context) => ({
+      ...context,
+      env: sanitizeTaskShellEnvironment(context.env, config, composeProjectName),
+    }),
+  });
+}
 
 /**
  * Build the resource loader used for team-member sessions.
@@ -62,6 +74,8 @@ export function createMemberResourceLoader(
     systemPrompt: buildMemberSystemPrompt({
       workspace: config.workspace,
       lessonsDir: path.join(config.dataDir, "lessons"),
+      dockerAccess: config.dockerAccess,
+      dockerHost: config.dockerHost,
     }),
     agentsFilesOverride: () => ({
       agentsFiles: instructions === null ? [] : [{ path: instructionsPath, content: instructions }],
@@ -268,7 +282,7 @@ export class PiRunner implements Runner {
     } as unknown as ToolDefinition;
   }
 
-  private async createTaskAgentSession(): Promise<AgentSession> {
+  private async createTaskAgentSession(composeProjectName: string): Promise<AgentSession> {
     const ready = await this.probeModel();
     if (!ready || !this.modelRuntime || !this.modelRuntime.getModel(this.config.provider!, this.config.model!)) {
       throw new Error(this.modelProbeError ?? "Model is not ready");
@@ -288,6 +302,7 @@ export class PiRunner implements Runner {
       throw new Error(`Unknown model "${this.config.provider}/${this.config.model}"`);
     }
 
+    const taskBashTool = createTaskBashTool(this.config, composeProjectName);
     const { session } = await createAgentSession({
       cwd: this.config.workspace,
       agentDir: this.config.agentDir,
@@ -297,7 +312,10 @@ export class PiRunner implements Runner {
       settingsManager,
       resourceLoader,
       tools: ["read", "bash", "edit", "write", "report_result"],
-      customTools: [this.createReportResultTool()],
+      customTools: [
+        taskBashTool as unknown as ToolDefinition,
+        this.createReportResultTool(),
+      ],
     });
     this.agentSession = session;
     return session;
@@ -309,7 +327,10 @@ export class PiRunner implements Runner {
     }
 
     this.disposeAgentSession();
-    const session = await this.createTaskAgentSession();
+    const composeProjectName =
+      context.composeProjectName ??
+      composeProjectNameForTask(this.config.memberRoute, context.taskId);
+    const session = await this.createTaskAgentSession(composeProjectName);
     this.currentRun = { taskId: context.taskId, onResult: context.onResult };
 
     let lastAssistantText: string | null = null;

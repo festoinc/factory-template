@@ -8,6 +8,8 @@ export function generateMembersMapYaml(inputs) {
       base_path: `/v1/${member.route}`,
       instruction_file: member.instructionFile,
       model: member.model,
+      image: member.imageProfile ?? member.image ?? 'default',
+      docker_access: member.dockerAccess ?? 'disabled',
       playwright: member.playwright,
     };
   }

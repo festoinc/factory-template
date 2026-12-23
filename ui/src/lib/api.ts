@@ -1,6 +1,9 @@
 import type {
   AgentResponse,
+  MemberContainersResponse,
   MemberDocumentResponse,
+  MemberEnvironment,
+  MemberLogsResponse,
   ProjectResponse,
   StatusSnapshot,
   TasksGuideResponse,
@@ -80,6 +83,28 @@ export function fetchMemberProject(route: string): Promise<ProjectResponse> {
 
 export function fetchMemberTasksGuide(route: string): Promise<TasksGuideResponse> {
   return fetchMemberDocument(route, 'tasks-guide');
+}
+
+export function fetchMemberEnvironment(route: string): Promise<MemberEnvironment> {
+  return fetchJson<MemberEnvironment>(
+    `/api/ui/members/${encodeURIComponent(route)}/environment`,
+  );
+}
+
+export function fetchMemberContainers(route: string): Promise<MemberContainersResponse> {
+  return fetchJson<MemberContainersResponse>(
+    `/api/ui/members/${encodeURIComponent(route)}/containers`,
+  );
+}
+
+export function fetchMemberContainerLogs(
+  route: string,
+  containerId: string,
+  tail = 100,
+): Promise<MemberLogsResponse> {
+  return fetchJson<MemberLogsResponse>(
+    `/api/ui/members/${encodeURIComponent(route)}/containers/${encodeURIComponent(containerId)}/logs?tail=${encodeURIComponent(String(tail))}`,
+  );
 }
 
 export type Severity = 'normal' | 'important' | 'critical';

@@ -376,3 +376,157 @@ test('status poller retries quickly with backoff while gateway is starting', asy
   assert.ok(snapshot.poll.lastError);
   assert.equal(snapshot.members[0].health, 'unreachable');
 });
+
+test('status poller includes isolated member environments, skips disabled engines and keeps health on failure', async () => {
+  const token = 'poll-env-secret-token';
+  const requests = [];
+  let failEnvironment = false;
+  let environmentDelayMs = 0;
+  const mock = await startMockGateway((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    requests.push({ path: url.pathname, auth: req.headers.authorization || null });
+    const route = url.pathname.split('/')[2];
+    if (url.pathname === `/v1/${route}/health`) {
+      writeJson(res, 200, { ok: true });
+      return;
+    }
+    if (url.pathname === `/v1/${route}/status`) {
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        writeJson(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      writeJson(res, 200, {
+        model_ready: true,
+        playwright_enabled: false,
+        playwright_ready: false,
+        git_access: false,
+        busy: false,
+        current_task_id: null,
+        queue_counts: { queued: 0, running: 0, done: 0, failed: 0, cancelled: 0, interrupted: 0 },
+        queued: 0,
+        running: 0,
+      });
+      return;
+    }
+    if (url.pathname === `/v1/${route}/environment`) {
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        writeJson(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      const respond = () => {
+        if (failEnvironment) {
+          writeJson(res, 503, { error: `ENV_FAILURE_SECRET ${token}` });
+          return;
+        }
+        writeJson(res, 200, {
+          state: 'ready',
+          docker_access: 'isolated',
+          running_containers: 2,
+          containers_total: 3,
+          memory_usage_bytes: Math.round(3.2 * 1024 ** 3),
+          cpu_usage_cores: 1.4,
+          stale: false,
+          updated_at: '2025-01-02T03:04:05.000Z',
+          collected_at: '2025-01-02T03:04:05.000Z',
+          error: null,
+          docker_host: 'unix:///private/poll.sock',
+          environment: { SECRET: 'DROP_POLL_ENV' },
+        });
+      };
+      if (environmentDelayMs > 0) {
+        const timer = setTimeout(respond, environmentDelayMs);
+        req.on('close', () => clearTimeout(timer));
+        return;
+      }
+      respond();
+      return;
+    }
+    writeJson(res, 404, { error: 'not found' });
+  });
+
+  const poller = new StatusPoller({
+    members: [
+      { route: 'qa', docker_name: 'factory-qa', model: 'm', docker_access: 'isolated' },
+      { route: 'dev', docker_name: 'factory-dev', model: 'm' },
+    ],
+    gatewayUrl: mock.url,
+    token,
+    requestTimeoutMs: 1000,
+  });
+
+  const first = await poller.pollOnce();
+  const qa = first.members.find((entry) => entry.route === 'qa');
+  const dev = first.members.find((entry) => entry.route === 'dev');
+  assert.equal(qa.health, 'healthy');
+  assert.equal(qa.environment.state, 'ready');
+  assert.equal(qa.environment.docker_access, 'isolated');
+  assert.equal(qa.environment.running_containers, 2);
+  assert.equal(qa.environment.containers_total, 3);
+  assert.equal(qa.environment.cpu_usage_cores, 1.4);
+  assert.equal(qa.environment.memory_usage_bytes, Math.round(3.2 * 1024 ** 3));
+  assert.ok(!JSON.stringify(qa.environment).includes('DROP_POLL_ENV'));
+  assert.ok(!JSON.stringify(qa.environment).includes('private/poll.sock'));
+  assert.equal(dev.environment.state, 'disabled');
+  assert.equal(dev.environment.docker_access, 'disabled');
+  const envPaths = requests.filter((entry) => entry.path.endsWith('/environment'));
+  assert.deepEqual(envPaths.map((entry) => entry.path), ['/v1/qa/environment']);
+  assert.ok(envPaths.every((entry) => entry.auth === `Bearer ${token}`));
+
+  failEnvironment = true;
+  const second = await poller.pollOnce();
+  const qaStale = second.members.find((entry) => entry.route === 'qa');
+  assert.equal(qaStale.health, 'healthy');
+  assert.equal(qaStale.reachable, true);
+  assert.equal(qaStale.environment.state, 'stale');
+  assert.equal(qaStale.environment.stale, true);
+  assert.equal(qaStale.environment.running_containers, 2);
+  assert.equal(qaStale.environment.memory_usage_bytes, Math.round(3.2 * 1024 ** 3));
+  assert.ok(qaStale.environment.error);
+  assert.ok(!JSON.stringify(second).includes(token));
+  assert.ok(!JSON.stringify(second).includes('ENV_FAILURE_SECRET'));
+
+  failEnvironment = false;
+  const third = await poller.pollOnce();
+  assert.equal(third.members.find((entry) => entry.route === 'qa').environment.state, 'ready');
+});
+
+test('environment fetch timeout is bounded and does not break member health', async () => {
+  const mock = await startMockGateway((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname.endsWith('/health')) {
+      writeJson(res, 200, { ok: true });
+      return;
+    }
+    if (url.pathname.endsWith('/status')) {
+      writeJson(res, 200, {
+        model_ready: true,
+        playwright_enabled: false,
+        playwright_ready: false,
+        git_access: false,
+        busy: false,
+        current_task_id: null,
+        queue_counts: { queued: 0, running: 0, done: 0, failed: 0, cancelled: 0, interrupted: 0 },
+        queued: 0,
+        running: 0,
+      });
+      return;
+    }
+    if (url.pathname.endsWith('/environment')) {
+      const timer = setTimeout(() => {
+        if (!res.writableEnded) writeJson(res, 200, { state: 'ready', docker_access: 'isolated' });
+      }, 300);
+      req.on('close', () => clearTimeout(timer));
+      return;
+    }
+    writeJson(res, 404, { error: 'not found' });
+  });
+  const started = Date.now();
+  const result = await pollMember(
+    { route: 'qa', docker_name: 'factory-qa', model: 'm', docker_access: 'isolated' },
+    { gatewayUrl: mock.url, token: 'tok', timeoutMs: 50 },
+  );
+  assert.ok(Date.now() - started < 250);
+  assert.equal(result.snapshot.health, 'healthy');
+  assert.equal(result.snapshot.environment.state, 'unavailable');
+  assert.match(result.snapshot.environment.error, /timed out/);
+});
