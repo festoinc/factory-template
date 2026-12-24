@@ -13,7 +13,7 @@ Project root (regular non-git folder after install)
       ├─ .env, global_config.yaml, PROJECT.md, flow.yaml,
       │  how_to_work_with_tasks.md, instruction files
       ├─ members-map.yaml, workflows/generation-<N>.yaml  # published manager state (+ generation)
-      ├─ manager.sh, MANAGER.md, OPERATOR.md, API.md  # export + split guides
+      ├─ manager.sh, MANAGER.md, TRAINING.md, OPERATOR.md, API.md  # export + split guides
       ├─ runtime/installation-id, applied.json, pending.json, operations/, install.lock
       ├─ nginx/conf.d/members.conf, nginx/staged/...  # active include dir + staging
       ├─ ui-data/manifest.json, generations/<gen>/..., generation.json # UI snapshots + live generation
@@ -69,6 +69,7 @@ tools/install/smoke-phase16.mjs  Guarded disposable end-to-end harness
 global_config.example.yaml  Member roster template
 INSTALLATION.md       Step-by-step first-time install instructions for an AI agent
 MANAGER.md            Short manager guide / AGENTS.md basis (roster, delegation, gates, evidence)
+TRAINING.md           On-demand manager workflow for training-enabled members
 OPERATOR.md           Operator guide (install/upgrades/paths/proxy/export/SSH/stop/recovery/delete)
 API.md                Shared API reference (auth, generation compare, tasks, per-member docs)
 manager.sh            Export a verified committed generation as a read-only manager bundle
@@ -332,7 +333,7 @@ Reconciliation is idempotent:
 - React + Vite + Tailwind CSS + shadcn-style UI components; Node 24 ESM backend
   serving the built SPA and JSON API.
 - Container `factory-ui` (`factory-ui:local`) on `factory-net`, no host port, mount
-  `.factory/ui-data:/ui-data:ro`, env `MEMBER_API_TOKEN`, `UI_USER`, `UI_PASS`, `LESSON_REVIEW_KEY`
+  `.factory/ui-data:/ui-data:ro`, env `MEMBER_API_TOKEN`, `UI_USER`, `UI_PASS`, `LESSON_REVIEW_KEY`, `TRAINING_UI_KEY`
   (backend-only), `GATEWAY_URL=http://factory-nginx`, `UI_DATA_DIR=/ui-data`.
 - UI is served at `http://127.0.0.1:9000/ui/` (Vite base `/ui/`, React Router
   basename `/ui`); `/` redirects to `/ui/`. HTTP Basic auth (`UI_USER`/`UI_PASS`) is
@@ -354,7 +355,17 @@ Reconciliation is idempotent:
     and `how_to_work_with_tasks.md` with rendered/raw modes, loading/error/retry
     states, and a per-container description. Pressing **Refresh** increments a
     refresh token so open viewers reload live content; closed viewers fetch fresh
-    content on next open.
+    content on next open. Each card also shows one accessible **Training** switch
+    (fresh members On, migrated pre-training members Off; unknown/unavailable
+    during loading or outages, never an invented default) with compact review
+    counts and an expandable lazy **Training history** (newest-first summaries,
+    per-review detail with rationale, exact diff, evidence, publication status,
+    later checks and reversal history, plus load-more controls). Applied changes
+    offer **Undo** even with Training off; undo previews and confirms the specific
+    reversal against the current live revision and preserves unrelated edits and
+    approved critical lessons. Expanded rows survive status polling and manual
+    refreshes; training text is rendered escaped, and mutation conflicts refresh
+    state without overwriting unrelated work.
   - **Members environment** (inside each member card): shows static image profile
     (for example `Debian Full`), Docker capability/state (`Disabled` or
     `Isolated · Starting/Ready/Unavailable/Stale`), live running-container count,
@@ -372,12 +383,27 @@ Reconciliation is idempotent:
     Docker panel and leave health, current tasks, queue data, documents and lessons
     usable. Image editing, workload controls and VM support remain outside this
     phase.
-- Backend endpoints (read-only): `GET /health`, `GET /api/ui/config`,
+- Backend endpoints: `GET /health`, `GET /api/ui/config`,
   `GET /api/ui/status`, `GET /api/ui/members/:route/agents`,
   `GET /api/ui/members/:route/project`, `GET /api/ui/members/:route/tasks-guide`,
   `GET /api/ui/members/:route/environment`,
-  `GET /api/ui/members/:route/containers`, and
-  `GET /api/ui/members/:route/containers/:id/logs?tail=100`.
+  `GET /api/ui/members/:route/containers`,
+  `GET /api/ui/members/:route/containers/:id/logs?tail=100`, and the training
+  proxy: `GET /api/ui/members/:route/training`,
+  `GET /api/ui/members/:route/training/history`,
+  `GET /api/ui/members/:route/training/history/:review_id`,
+  `PUT /api/ui/members/:route/training`,
+  `POST /api/ui/members/:route/training/history/:review_id/undo`, and
+  `GET /api/ui/members/:route/tasks/:task_id` (on-demand source task summary).
+  Training reads use the member bearer; toggle/undo require the same-origin JSON
+  `X-Training-UI: 1` dashboard request and are forwarded with the server-derived
+  route-scoped `X-Training-UI-Key` (also included in response redaction).
+  Upstream response streams are byte-capped while reading and oversized bodies
+  are cancelled. Responses are validated field-by-field and sanitized so secrets,
+  raw member errors, raw task messages/errors/logs, full document contents and
+  manager review submission are never exposed to the browser. Source task
+  summaries expose only ID/status/timings, outcome and a short redacted report
+  summary after verifying the task ID and member route.
   The document endpoints fetch live `GET /v1/<route>/files/...` from the member
   through nginx with backend-only `MEMBER_API_TOKEN`, a bounded timeout, and JSON
   error mapping (`404` unknown route/missing doc, `502` upstream unavailable,
@@ -414,7 +440,9 @@ Reconciliation is idempotent:
 - Installer verifies UI health by checking unauthenticated `/ui/` and
   `/api/ui/config` return 401 and Basic-auth requests return 200; `/health` remains
   unauthenticated for Docker healthchecks.
-- UI login uses HTTP Basic auth. Only lesson reviews can change state through the UI. No
+- UI login uses HTTP Basic auth. Lesson reviews, the per-member training toggle and
+  applied-change undo are the only UI mutations; training decisions remain a manager-only
+  API action. No
   `.env`, provider key, `MEMBER_API_TOKEN`, `UI_PASS`, or git keys are mounted into
   the snapshot or returned to the browser.
 
@@ -475,6 +503,25 @@ member without a digest rejects reviews. This check covers the review API.
 Member tools still have filesystem access to their own writable data and the
 existing document API remains available for role edits.
 
+### Training review credentials
+
+Training decisions use a separate credential pair generated by the installer
+outside every member mount: `.factory/members/.training-manager-key` and
+`.factory/members/.training-ui-key` (both mode `0600`). Members receive only
+`TRAINING_MANAGER_HASH = sha256(TRAINING_MANAGER_KEY)` and
+`TRAINING_UI_HASH = sha256(HMAC-SHA256(TRAINING_UI_KEY, route))`; only the UI
+container receives `TRAINING_UI_KEY`. `POST /v1/<route>/tasks/<id>/review`
+requires the ordinary bearer plus `X-Training-Manager-Key`; `PUT
+/v1/<route>/training` and `POST /v1/<route>/training/history/<id>/undo`
+require the ordinary bearer plus the route-scoped `X-Training-UI-Key`. Manager
+keys are never accepted on lesson endpoints and the manager never receives UI
+or lesson secrets. The two training keys are persisted across restarts,
+installs, upgrades and team applies; member and UI spec hashes include the
+verification material so key rotation with an explicit `install.sh` updates
+containers without resetting member databases or training toggles. Task shells
+strip the hash/key env names; redaction includes the raw secrets; exported
+manager bundles contain only explicit docs/roster/workflow files.
+
 Decisions are final. A conflicting review gets HTTP 409. Retrying an identical
 decision is safe. The member records approval before publishing with an atomic
 file replacement. If publication fails, the Approved tab shows a retry action.
@@ -492,6 +539,9 @@ instructions through the document API preserves the generated critical section.
   (bundle/context, roster discovery, generation check/stale-delegation stop,
   delegation, task status, human gates/human-owned stages, evidence, verification,
   escalation, task tracking/external communication, Git commit handoff).
+- `TRAINING.md` contains the review workflow and request examples. The manager
+  checks the live setting per route and reads the guide only when enabled.
+  Checking the exported file hash does not require adding its text to the prompt.
 - `OPERATOR.md`: operator guide for installation, upgrades, host paths,
   proxy/HTTPS setup, manager bundle export/refresh, token/SSH handoff, stop,
   recovery and deletion. `API.md`: shared API reference (auth, generation
@@ -507,7 +557,7 @@ instructions through the document API preserves the generated critical section.
   `workflows/generation-<N>.yaml` against applied hashes, reads an explicit
   allowlist (`manifest.json`, manager-facing `members-map.yaml` without local
   path fields, referenced workflow, `PROJECT.md`,
-  `how_to_work_with_tasks.md`, `MANAGER.md`, `API.md`), and keeps manager
+  `how_to_work_with_tasks.md`, `MANAGER.md`, `API.md`, `TRAINING.md`), and keeps manager
   `AGENTS.md` outside the refreshable directory. It never copies `.env`,
   provider/UI/SSH/review keys, runtime state, roles or member data. Output path
   validation rejects symlinks in any component (including missing nested
@@ -853,7 +903,7 @@ served by the UI backend with bearer-token auth (not UI Basic auth), proxied by
 nginx, and reads `ui-data/generation.json` written from verified applied state on
 install/apply/recovery; apply invalidates it after journaling/backups before
 cutover changes and rollback/recovery restores old metadata. `MANAGER.md`,
-`OPERATOR.md`, `API.md` and `manager.sh` are in the explicit managed release list
+`TRAINING.md`, `OPERATOR.md`, `API.md` and `manager.sh` are in the explicit managed release list
 so in-place upgrades ship them; project-root `AGENTS.md` stays preserved.
 Acceptance tests cover a separate manager directory with no factory home or
 Docker, authenticated task/document interaction through a gateway,

@@ -76,6 +76,7 @@ async function main() {
     gatewayUrl,
     memberApiToken: token,
     reviewKey: process.env.LESSON_REVIEW_KEY,
+    trainingUiKey: process.env.TRAINING_UI_KEY || '',
     generationFile: path.join(dataDir, 'generation.json'),
     requestTimeoutMs,
   });

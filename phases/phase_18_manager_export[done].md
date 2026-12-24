@@ -1,11 +1,11 @@
 # Phase 18 — Run the manager on a separate host
 
-**Proposed.** Let a manager work from the published team and workflow without
+**Status** — Done. A manager can use the published team and workflow without
 editing the factory's generated map or copying the factory home.
 
 ## Export contract
 
-Proposed interface on the factory host
+Run the export on the factory host.
 
 ```sh
 .factory/manager.sh export --base-url https://factory.example.org --output ./manager-bundle
@@ -17,7 +17,8 @@ Proposed interface on the factory host
 - Read one committed generation. Verify the map and its immutable workflow
   against the applied hashes. Export a manifest, a manager-facing roster,
   the referenced workflow, approved project and task instructions, manager
-  template and API reference. Omit local paths unavailable to the manager.
+  template, API reference and [on-demand training guide](../TRAINING.md).
+  Omit local paths unavailable to the manager.
   Publish atomically and refuse mixed generations or a pending operation.
 - Use an explicit file and field list. Never copy `.env`, provider credentials,
   UI credentials, SSH keys, review keys, runtime state or member data. Keep

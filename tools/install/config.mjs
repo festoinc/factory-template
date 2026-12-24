@@ -1045,6 +1045,296 @@ export function configureReview(inputs) {
   return applyReviewCredentials(inputs, reviewKey);
 }
 
+const TRAINING_KEY_RE = /^[a-f0-9]{64}$/;
+
+function requireExistingFactoryHome(repoRoot) {
+  let stat;
+  try {
+    stat = fs.lstatSync(repoRoot);
+  } catch (error) {
+    throw new ConfigError(`Unable to inspect factory home: ${error?.code || error?.message || 'unavailable'}`);
+  }
+  if (!stat.isDirectory()) {
+    throw new ConfigError('Invalid factory home: must be a directory');
+  }
+}
+
+function assertSafeMembersDirectoryMode(membersDir, stat) {
+  const mode = stat.mode & 0o777;
+  const ownerReady = (mode & 0o700) === 0o700;
+  const groupOtherWritable = (mode & 0o022) !== 0;
+  if (!ownerReady || groupOtherWritable) {
+    const rendered = mode.toString(8).padStart(4, '0');
+    throw new ConfigError(
+      `Unsafe members directory permissions at ${membersDir} (mode ${rendered}): ` +
+      `owner needs rwx and group/other must not be writable; ` +
+      `run chmod 0750 ${membersDir} (or chmod 0700 ${membersDir}) and retry`,
+    );
+  }
+  return mode;
+}
+
+function inspectProtectedMembersDirectory(repoRoot) {
+  requireExistingFactoryHome(repoRoot);
+  const membersDir = path.join(repoRoot, 'members');
+  let stat;
+  try {
+    stat = fs.lstatSync(membersDir);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { membersDir, exists: false };
+    throw new ConfigError(`Unable to inspect members directory: ${error?.code || error?.message || 'unavailable'}`);
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new ConfigError('Invalid members directory: must be a real directory');
+  }
+  const mode = assertSafeMembersDirectoryMode(membersDir, stat);
+  return { membersDir, exists: true, mode };
+}
+
+function ensureProtectedMembersDirectory(repoRoot, label) {
+  const state = inspectProtectedMembersDirectory(repoRoot);
+  if (state.exists) {
+    // Operator-managed modes such as 0755/0750 stay untouched; only a newly
+    // created directory is made private.
+    return state.membersDir;
+  }
+  let created = false;
+  try {
+    fs.mkdirSync(state.membersDir, { mode: 0o700 });
+    created = true;
+    fs.chmodSync(state.membersDir, 0o700);
+    const stat = fs.lstatSync(state.membersDir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new ConfigError('Invalid members directory: must be a real directory');
+    }
+    if ((stat.mode & 0o777) !== 0o700) {
+      throw new ConfigError(`Unable to protect members directory while creating ${label}`);
+    }
+  } catch (error) {
+    if (created) {
+      try {
+        fs.rmSync(state.membersDir, { recursive: false, force: false });
+      } catch {
+        // Preserve the original creation/permission failure.
+      }
+    }
+    if (error instanceof ConfigError) throw error;
+    throw new ConfigError(`Unable to protect members directory: ${error?.code || error?.message || 'unavailable'}`);
+  }
+  return state.membersDir;
+}
+
+function readProtectedKeyFile(repoRoot, fileName, label) {
+  const membersDir = path.join(repoRoot, 'members');
+  let dirStat;
+  try {
+    dirStat = fs.lstatSync(membersDir);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
+    throw new ConfigError(`Unable to inspect members directory: ${error?.code || error?.message || 'unavailable'}`);
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new ConfigError('Invalid members directory: must be a real directory');
+  }
+  assertSafeMembersDirectoryMode(membersDir, dirStat);
+  const file = path.join(membersDir, fileName);
+  let stat;
+  try {
+    stat = fs.lstatSync(file);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
+    throw new ConfigError(`Unable to inspect ${label}: ${error?.code || error?.message || 'unavailable'}`);
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new ConfigError(`Invalid ${label}: must be a regular file`);
+  }
+  if (stat.size > 256) throw new ConfigError(`Invalid ${label}: file is too large`);
+  let key;
+  let fd;
+  try {
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+    fd = fs.openSync(file, flags);
+    const opened = fs.fstatSync(fd);
+    if (
+      !opened.isFile() ||
+      opened.dev !== stat.dev ||
+      opened.ino !== stat.ino ||
+      opened.size > 256
+    ) {
+      throw new ConfigError(`Invalid ${label}: must be a regular file`);
+    }
+    const buffer = Buffer.alloc(257);
+    let total = 0;
+    while (total < buffer.length) {
+      const count = fs.readSync(fd, buffer, total, buffer.length - total, null);
+      if (count === 0) break;
+      total += count;
+    }
+    if (total > 256) throw new ConfigError(`Invalid ${label}: file is too large`);
+    key = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, total)).trim();
+  } catch (error) {
+    if (error instanceof ConfigError) throw error;
+    throw new ConfigError(`Unable to read ${label}: ${error?.code || error?.message || 'unavailable'}`);
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best effort close after the validation/read error has been surfaced.
+      }
+    }
+  }
+  if (!TRAINING_KEY_RE.test(key)) throw new ConfigError(`Invalid ${label}`);
+  return key;
+}
+
+function restrictProtectedKeyFile(file, label) {
+  let before;
+  try {
+    before = fs.lstatSync(file);
+  } catch (error) {
+    throw new ConfigError(`Unable to inspect ${label}: ${error?.code || error?.message || 'unavailable'}`);
+  }
+  if (before.isSymbolicLink() || !before.isFile()) {
+    throw new ConfigError(`Invalid ${label}: must be a regular file`);
+  }
+  try {
+    fs.chmodSync(file, 0o600);
+    const after = fs.lstatSync(file);
+    if (
+      after.isSymbolicLink() ||
+      !after.isFile() ||
+      after.dev !== before.dev ||
+      after.ino !== before.ino
+    ) {
+      throw new ConfigError(`Invalid ${label}: must be a regular file`);
+    }
+    if ((after.mode & 0o777) !== 0o600) {
+      throw new ConfigError(`Unable to protect ${label}: mode verification failed`);
+    }
+  } catch (error) {
+    if (error instanceof ConfigError) throw error;
+    throw new ConfigError(`Unable to protect ${label}: ${error?.code || error?.message || 'unavailable'}`);
+  }
+}
+
+function createProtectedKeyFile(file, label) {
+  const flags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW ?? 0);
+  let fd;
+  let created = false;
+  try {
+    fd = fs.openSync(file, flags, 0o600);
+    created = true;
+    fs.writeFileSync(fd, crypto.randomBytes(32).toString('hex'), 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    restrictProtectedKeyFile(file, label);
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best effort close after creation error.
+      }
+    }
+    if (created) {
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {
+        // Preserve the original creation/permission failure.
+      }
+    }
+    if (error instanceof ConfigError) throw error;
+    throw new ConfigError(`Unable to create ${label}: ${error?.code || error?.message || 'unavailable'}`);
+  }
+}
+
+// Training credentials are generated once in host-only protected state and
+// never mounted into members. Members receive only verification digests; the
+// UI receives a separate route-scoped derivation key. The manager secret is
+// provisioned to managers separately from the bundle.
+export function readTrainingManagerKey(repoRoot) {
+  return readProtectedKeyFile(repoRoot, '.training-manager-key', 'training manager key');
+}
+
+export function readTrainingUiKey(repoRoot) {
+  return readProtectedKeyFile(repoRoot, '.training-ui-key', 'training UI key');
+}
+
+export function applyTrainingCredentials(inputs, { managerKey, uiKey } = {}) {
+  if (typeof managerKey !== 'string' || !TRAINING_KEY_RE.test(managerKey)) {
+    throw new ConfigError('Invalid training manager key');
+  }
+  if (typeof uiKey !== 'string' || !TRAINING_KEY_RE.test(uiKey)) {
+    throw new ConfigError('Invalid training UI key');
+  }
+  if (managerKey === uiKey) {
+    throw new ConfigError('Training manager and UI keys must be distinct');
+  }
+  if (!Array.isArray(inputs.secrets)) inputs.secrets = [];
+  for (const key of [managerKey, uiKey]) {
+    if (!inputs.secrets.includes(key)) inputs.secrets.push(key);
+  }
+  setSecrets(inputs.secrets);
+  for (const member of inputs.members) {
+    if (!member.env || typeof member.env !== 'object') member.env = {};
+    member.env.TRAINING_MANAGER_HASH = sha256(managerKey);
+    const uiCredential = crypto.createHmac('sha256', uiKey).update(member.route).digest('hex');
+    member.env.TRAINING_UI_HASH = sha256(uiCredential);
+  }
+  inputs.trainingManagerKey = managerKey;
+  inputs.trainingUiKey = uiKey;
+  inputs.trainingManagerKeySha256 = sha256(managerKey);
+  inputs.trainingUiKeySha256 = sha256(uiKey);
+  return { managerKey, uiKey };
+}
+
+export function deriveTrainingCredentials(inputs) {
+  const managerKey = readTrainingManagerKey(inputs.repoRoot);
+  const uiKey = readTrainingUiKey(inputs.repoRoot);
+  if (managerKey === null || uiKey === null) return null;
+  return applyTrainingCredentials(inputs, { managerKey, uiKey });
+}
+
+function ensureProtectedTrainingKey(repoRoot, fileName, label) {
+  // Validate the factory home, members directory and any existing key file
+  // before changing modes or creating files. A symlinked directory or key
+  // must be rejected without touching its target.
+  const dirState = inspectProtectedMembersDirectory(repoRoot);
+  const existingKey = dirState.exists ? readProtectedKeyFile(repoRoot, fileName, label) : null;
+  ensureProtectedMembersDirectory(repoRoot, label);
+  const file = path.join(repoRoot, 'members', fileName);
+  if (existingKey !== null) {
+    restrictProtectedKeyFile(file, label);
+    const refreshed = readProtectedKeyFile(repoRoot, fileName, label);
+    if (refreshed === null) throw new ConfigError(`Unable to read ${label}`);
+    return refreshed;
+  }
+  createProtectedKeyFile(file, label);
+  const created = readProtectedKeyFile(repoRoot, fileName, label);
+  if (created === null) throw new ConfigError(`Unable to create ${label}`);
+  return created;
+}
+
+export function configureTrainingCredentials(inputs) {
+  const managerKey = ensureProtectedTrainingKey(
+    inputs.repoRoot,
+    '.training-manager-key',
+    'training manager key',
+  );
+  const uiKey = ensureProtectedTrainingKey(
+    inputs.repoRoot,
+    '.training-ui-key',
+    'training UI key',
+  );
+  return applyTrainingCredentials(inputs, { managerKey, uiKey });
+}
+
 export function computeMemberSpecHash(member, imageId) {
   const requestedProfile =
     member.imageProfile ?? member.image ?? DEFAULT_MEMBER_IMAGE_PROFILE;
@@ -1131,6 +1421,7 @@ export function computeUiSpecHash({
   port,
   token,
   reviewKey,
+  trainingUiKey,
   uiUser,
   uiPass,
 }) {
@@ -1147,6 +1438,7 @@ export function computeUiSpecHash({
     mountMode,
     port,
     reviewKeySha256: sha256(reviewKey ?? ''),
+    trainingUiKeySha256: sha256(trainingUiKey ?? ''),
     tokenSha256: sha256(typeof token === 'string' ? token : ''),
     uiUser: typeof uiUser === 'string' ? uiUser : '',
     uiPassSha256: sha256(typeof uiPass === 'string' ? uiPass : ''),

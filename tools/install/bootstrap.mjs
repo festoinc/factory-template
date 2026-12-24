@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { computeMemberSpecHash, deriveReviewCredentials } from './config.mjs';
+import { computeMemberSpecHash, deriveReviewCredentials, deriveTrainingCredentials } from './config.mjs';
 import { InstallError } from './errors.mjs';
 import { parseContainerMounts, verifyExistingInstallationResources, verifyRouteNetworkForCompanion } from './ownership.mjs';
 import { readInstallationId, runtimeFile, stableHash, writePrivateFile } from './state.mjs';
@@ -12,6 +12,23 @@ function fingerprint(inputs) {
     inputs.members.map(m => [computeMemberSpecHash(m, ''), m.instructionSha256, m.dockerResources]),
     inputs.uiUser, inputs.uiPass, fs.existsSync(flow) ? fs.readFileSync(flow, 'utf8') : null,
   ]);
+}
+
+// Pre-training first-install checkpoints did not include the training
+// verification hashes in their fingerprint. Accept those legacy checkpoints so
+// an explicit install/upgrade can add the new keys and finish the retry,
+// while still rejecting real input changes.
+function legacyTrainingFingerprint(inputs) {
+  const legacyInputs = {
+    ...inputs,
+    members: inputs.members.map((member) => {
+      const env = { ...(member.env || {}) };
+      delete env.TRAINING_MANAGER_HASH;
+      delete env.TRAINING_UI_HASH;
+      return { ...member, env };
+    }),
+  };
+  return fingerprint(legacyInputs);
 }
 
 // Only a first install can have an incomplete bootstrap. A legacy installation
@@ -37,7 +54,14 @@ export function inspectBootstrap(repoRoot, docker, inputs) {
   if (!deriveReviewCredentials(inputs)) {
     throw new InstallError('Cannot resume first install without the original lesson review key.');
   }
-  if (saved && saved.fingerprint !== fingerprint(inputs)) {
+  // Training keys may be absent in a pre-training checkpoint; the installer
+  // creates them during the resumed run.
+  deriveTrainingCredentials(inputs);
+  if (
+    saved &&
+    saved.fingerprint !== fingerprint(inputs) &&
+    saved.fingerprint !== legacyTrainingFingerprint(inputs)
+  ) {
     throw new InstallError('First-install inputs changed. Restore the original inputs, retry .factory/install.sh and then use team.sh for changes.');
   }
   if (!network && !saved?.networkId) return null;

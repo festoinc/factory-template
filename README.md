@@ -74,6 +74,7 @@ previous source before commit or finish cleanup after commit. See
 - **A manager that coordinates, not micromanages** — your Pi manager session delegates work, verifies results, tracks tasks, and escalates decisions back to you.
 - **Humans in the loop** — mark steps as human-owned or add approval gates, so the manager never assigns your decisions to an AI employee.
 - **Lessons learned** — members can propose reusable lessons. Review them at `/ui/lessons`, choose a severity and approve or reject each one. Approved critical rules apply to the member’s next task. Other approved lessons go into its private Markdown library.
+- **Per-bot training you control** — each bot has its own **Training** switch on the Members page. Fresh bots start **On**; databases migrated from before training start **Off**. Switching one bot off stops future automatic role edits immediately while keeping past changes, history and human lesson decisions. Expand **Training history** to inspect rationale, exact diffs, evidence, later checks and reversals, and undo an applied change even while Training is off. Training is independent of lessons: lesson candidates still require explicit human approval, severity selection and rejection.
 - **Visibility at a glance** — a clean local dashboard shows your workflow and the live health and current tasks of every team member.
 - **Ready in minutes** — one install script wires up your members, routing, workspace isolation, and dashboard.
 - **Change the team while it runs** — `.factory/team.sh plan` previews and `.factory/team.sh apply` drains, updates, replaces or retires members individually without stopping or recreating the rest of the factory.
@@ -89,6 +90,21 @@ previous source before commit or finish cleanup after commit. See
 5. **Evolve the team** — edit `.factory/global_config.yaml`, role files or `.factory/flow.yaml`, run `.factory/team.sh plan`, then `.factory/team.sh apply`. Add a member, update its instructions, replace its capabilities, or retire a route while unrelated members keep working. Retired identities keep their workspace/data and can be restored explicitly with `--restore`.
 
 Your team persists between runs: workspaces, task history, and session records stay intact across restarts and redeploys. Each task runs in a fresh Pi session, so members start clean and rely on files and task messages for handoff.
+
+### Training, review history and undo
+
+Each member has one persisted **Training** setting on its card at `/ui/members`, and only the dashboard user changes it. New members start **On**; existing databases created before training was added migrate **Off**. A single switch changes only its own member and checks the live setting revision, so a concurrent change refreshes instead of overwriting it. Turning Training off stops future automatic role edits immediately, including queued or late reviews from the previous interval; turning it back on applies only to new assignments. Published changes, review history and pending human lesson decisions are preserved in both modes. There is no global training switch, quota or extra training setting in `.env` or `global_config.yaml`.
+
+Expand **Training history** in place to load newest-first review summaries lazily; each row expands to show its date, source task, observation, rationale, acceptance, evidence, exact role diff (for changes), later checks and reversal history. **Undo** reverses one applied change against the current live role revision, previews the affected text, confirms the exact reversal, and works while Training is off. Unrelated later edits, approved critical lessons and pointer lines survive undo; overlapping edits return a conflict without overwriting anything. Interrupted publications or pending reviews are shown with recovery guidance, and restart reconciles journaled publications.
+
+The manager checks each bot's live setting with the ordinary member token. It reads
+[TRAINING.md](TRAINING.md) only for enabled bots. With training off, normal task
+verification continues. **Lessons** still require human approval in either mode.
+
+For an existing manager, replace only the old training instructions in its
+`AGENTS.md` with the [three-line check](MANAGER.md#per-member-training).
+Refresh any remote bundle and [provision the manager key](OPERATOR.md#token-and-ssh-handoff)
+separately for review submissions.
 
 Routine team changes do not require a full reinstall. Shared changes (provider, credentials, review key, shared `PROJECT.md`/task-guide seeds, or shared image/runtime upgrades) still belong to an explicit `.factory/install.sh` run; `.factory/team.sh plan` reports affected routes and blocks mixed applies safely. See [INSTALLATION.md](INSTALLATION.md) and [TECH_DETAILS.md](TECH_DETAILS.md) for lifecycle state, draining, recovery (`team.sh recover`), and the disposable smoke harness.
 

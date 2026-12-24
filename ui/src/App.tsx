@@ -131,7 +131,7 @@ export default function App() {
                 Last updated:{' '}
                 <span className="font-medium text-foreground">{formatDateTime(lastUpdated)}</span>
               </div>
-              <div>Status and configuration update every 60s. Refresh reloads documents and lessons.</div>
+              <div>Status and configuration update every 60s. Refresh reloads documents, training and lessons.</div>
             </div>
             <Button
               type="button"
@@ -139,7 +139,7 @@ export default function App() {
               size="sm"
               onClick={() => void handleRefresh()}
               disabled={refreshing}
-              aria-label="Refresh configuration, status, lessons and open documents"
+              aria-label="Refresh configuration, status, training, lessons and open documents"
             >
               <RefreshCw
                 className={refreshing ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'}

@@ -1,13 +1,12 @@
 # Phase 17 — Upgrade an installed factory in place
 
-**Proposed.** An operator should be able to update a factory that has no Git
-metadata and predates the updater itself. The first upgrade must work from
-a separate checkout or release archive. Never run a fresh install over the
-existing project.
+**Status** — Done. Operators can upgrade existing factories without Git metadata
+using a separate checkout or release archive. The [upgrade tests](../tools/install/upgrade.test.mjs)
+cover legacy installations, data preservation and recovery after interruption.
 
 ## Operator workflow
 
-Proposed interface, run from a separately obtained, pinned release
+Run these commands from a separately obtained, pinned release.
 
 ```sh
 ./upgrade.sh --target /opt/factory/.factory --plan

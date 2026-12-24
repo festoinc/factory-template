@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { loadAndValidateInputs, readReviewKey } from './config.mjs';
+import { loadAndValidateInputs, readReviewKey, readTrainingManagerKey, readTrainingUiKey } from './config.mjs';
 import { DOCKER_COMPANION_IMAGE } from './docker-constants.mjs';
 import { ConfigError, InstallError } from './errors.mjs';
 import { canonicalRoleDigest } from './role.mjs';
@@ -135,6 +135,8 @@ export async function planInstallationMigration({
   blockers.push(...ownership.errors);
   const reviewKey = readReviewKey(repoRoot);
   if (!reviewKey) warnings.push('Lesson review key will be created during installation');
+  if (!readTrainingManagerKey(repoRoot)) warnings.push('Training manager key will be created during installation');
+  if (!readTrainingUiKey(repoRoot)) warnings.push('Training UI key will be created during installation');
 
   if (!memberClient) memberClient = new MemberClient({ token: inputs.memberApiToken, docker });
   const roleSources = options.roleSources || {};

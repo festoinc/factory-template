@@ -84,7 +84,7 @@ function usage() {
     'Omit --base-url for the loopback default http://127.0.0.1:9000 (local manager).',
     'Explicit public URLs must use https:// with no credentials, query string or fragment.',
     'Keep the manager\'s customized AGENTS.md outside the refreshable bundle directory.',
-    'Supply MEMBER_API_TOKEN separately; it is never written into the bundle.',
+    'Supply MEMBER_API_TOKEN and TRAINING_MANAGER_KEY separately; neither is written into the bundle.',
     '',
   ].join('\n');
 }
@@ -128,7 +128,7 @@ async function main() {
     process.stdout.write(`[manager] Workflow: ${result.manifest.workflow_file} (${result.manifest.workflow_hash.slice(0, 12)})\n`);
     process.stdout.write(`[manager] Files: ${result.files.join(', ')}\n`);
     process.stdout.write(
-      `[manager] Keep the customized manager AGENTS.md outside ${result.output}; supply MEMBER_API_TOKEN separately.\n`,
+      `[manager] Keep the customized manager AGENTS.md outside ${result.output}; supply MEMBER_API_TOKEN and TRAINING_MANAGER_KEY separately (never from the bundle).\n`,
     );
     process.stdout.write(
       `[manager] Before delegating, compare manifest.json with GET ${result.manifest.base_url}/api/manager/generation using the bearer token.\n`,

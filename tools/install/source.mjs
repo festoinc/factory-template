@@ -25,6 +25,7 @@ const ROOT_MANAGED_FILES = Object.freeze([
   'OPERATOR.md',
   'README.md',
   'TECH_DETAILS.md',
+  'TRAINING.md',
   'delete.sh',
   'global_config.example.yaml',
   'install.sh',

@@ -46,7 +46,7 @@ function sleep(ms) {
 }
 
 function copyGuideDocs(root) {
-  for (const file of ['MANAGER.md', 'API.md', 'OPERATOR.md']) {
+  for (const file of ['MANAGER.md', 'API.md', 'OPERATOR.md', 'TRAINING.md']) {
     fs.copyFileSync(path.join(REPO_ROOT, file), path.join(root, file));
   }
 }
@@ -458,7 +458,7 @@ function runManagerChild({ bundle, cwd, token = MANAGER_TOKEN }) {
 }
 
 function expectedBundleFiles(workflowFile) {
-  return ['API.md', 'MANAGER.md', 'PROJECT.md', 'how_to_work_with_tasks.md', 'manifest.json', 'members-map.yaml', workflowFile].sort();
+  return ['API.md', 'MANAGER.md', 'PROJECT.md', 'TRAINING.md', 'how_to_work_with_tasks.md', 'manifest.json', 'members-map.yaml', workflowFile].sort();
 }
 
 test('release manifest ships Phase 18 manager export files and docs', () => {
@@ -467,6 +467,7 @@ test('release manifest ships Phase 18 manager export files and docs', () => {
   for (const required of [
     'manager.sh',
     'MANAGER.md',
+    'TRAINING.md',
     'OPERATOR.md',
     'API.md',
     'tools/install/manager.mjs',
@@ -478,6 +479,47 @@ test('release manifest ships Phase 18 manager export files and docs', () => {
   assert.equal(isManagedReleasePath('.env'), false);
   assert.equal(isManagedReleasePath('AGENTS.md'), false);
   assert.equal(isManagedReleasePath('members/dev/data/private.db'), false);
+});
+
+test('manager prompts check the current route before loading the separate training workflow', () => {
+  for (const file of ['MANAGER.md', 'templates/manager-AGENTS.md']) {
+    const prompt = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+    assert.match(prompt, /GET \/v1\/<route>\/training/);
+    assert.match(prompt, /Only if `enabled: true`.*TRAINING\.md/);
+    assert.match(prompt, /If disabled, verify the task normally without loading the guide/);
+    assert.doesNotMatch(prompt, /TRAINING_MANAGER_KEY|X-Training-Manager-Key|\/tasks\/<task_id>\/review|no_change/);
+  }
+  const guide = fs.readFileSync(path.join(REPO_ROOT, 'TRAINING.md'), 'utf8');
+  assert.match(guide, /POST \/v1\/<route>\/tasks\/<task_id>\/review/);
+  assert.match(guide, /no_change/);
+  assert.match(guide, /X-Training-Manager-Key/);
+});
+
+test('export upgrades a verified v1 bundle and refuses a v2 bundle missing the training guide', async (t) => {
+  const { root } = createProjectFixture(t);
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-training-export-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const output = path.join(parent, 'bundle');
+  const refresh = () => exportManagerBundle({ repoRoot: root, output });
+  await refresh();
+  const manifestPath = path.join(output, 'manifest.json');
+  const guidePath = path.join(output, 'TRAINING.md');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(manifest.schemaVersion, 2);
+  fs.rmSync(guidePath);
+  manifest.files = manifest.files.filter(entry => entry.path !== 'TRAINING.md');
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  await assert.rejects(refresh(), /invalid|verified prior manager bundle/);
+  assert.equal(fs.existsSync(guidePath), false);
+  manifest.schemaVersion = 1;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  await refresh();
+  const updated = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(updated.schemaVersion, 2);
+  assert.equal(fs.readFileSync(guidePath, 'utf8'), fs.readFileSync(path.join(root, 'TRAINING.md'), 'utf8'));
+  fs.appendFileSync(guidePath, 'local edit');
+  await assert.rejects(refresh(), /verified prior manager bundle|hash|size/);
+  assert.ok(fs.readFileSync(guidePath, 'utf8').endsWith('local edit'));
 });
 
 test('separate manager directory authenticates through gateway, submits a task, inspects result and edits a document; local default URL flow repeats', async (t) => {
@@ -521,7 +563,7 @@ test('separate manager directory authenticates through gateway, submits a task, 
   assert.equal(manifest.generation, 1);
   assert.equal(manifest.base_url, gateway.url);
   assert.equal(manifest.workflow_file, 'workflows/generation-1.yaml');
-  assert.equal(manifest.files.length, 6);
+  assert.equal(manifest.files.length, 7);
   const managerMap = YAML.parse(fs.readFileSync(path.join(remoteBundle, 'members-map.yaml'), 'utf8'));
   assert.equal(managerMap.gateway.base_url, gateway.url);
   assert.equal(managerMap.workflow_file, 'workflows/generation-1.yaml');
@@ -975,7 +1017,7 @@ test('export refuses unsafe output locations, tampered prior bundles, symlink an
   for (const dir of [emptyTarget, path.join(emptyTarget, 'workflows')]) {
     assert.equal(fs.statSync(dir).mode & 0o777, 0o700, `${dir} mode`);
   }
-  for (const file of ['manifest.json', 'members-map.yaml', 'PROJECT.md', 'API.md', 'MANAGER.md', 'how_to_work_with_tasks.md', 'workflows/generation-1.yaml']) {
+  for (const file of expectedBundleFiles('workflows/generation-1.yaml')) {
     assert.equal(fs.statSync(path.join(emptyTarget, file)).mode & 0o777, 0o600, `${file} mode`);
   }
   // Files are intact and match every manifest hash.

@@ -10,7 +10,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
-    "test": "node test/smoke.mjs && node --test test/lifecycle.test.mjs"
+    "test": "node test/smoke.mjs && node --test test/lifecycle.test.mjs test/training.test.mjs test/training-api.test.mjs test/training-ui-e2e.test.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",

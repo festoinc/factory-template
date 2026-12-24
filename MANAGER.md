@@ -7,7 +7,7 @@ CUSTOMIZE markers and keep this file short. The manager bundle may be refreshed
 at any time; never customize files inside a refreshable export directory.
 Never put secrets (provider keys, MEMBER_API_TOKEN, UI passwords, SSH keys or
 private keys) in AGENTS.md, task messages, trackers, logs or chat.
-Read API.md for exact endpoints, status codes and document revision rules.
+Consult API.md as needed for exact endpoints and document revision rules.
 -->
 
 # Manager — [CUSTOMIZE: project name]
@@ -36,10 +36,11 @@ Read `PROJECT.md`, `how_to_work_with_tasks.md`, the roster and the published
 workflow before planning. If `PROJECT.md` is missing or unclear, ask the user.
 
 Before using a remote bundle (new or refreshed), verify its exported files:
-read `manifest.json`, reject extra, missing or symlinked files, require the
+read `manifest.json` (schema version 2), reject extra, missing or symlinked files, require the
 exact allowed paths (`manifest.json`, `members-map.yaml`, the referenced
-workflow, `PROJECT.md`, `how_to_work_with_tasks.md`, `MANAGER.md`, `API.md`),
+workflow, `PROJECT.md`, `how_to_work_with_tasks.md`, `MANAGER.md`, `API.md`, `TRAINING.md`),
 and check every listed file's byte count and SHA-256 against `manifest.files`.
+Use file utilities for these checks without loading guide text into the prompt.
 If anything differs, stop and ask the operator to re-export; do not edit bundle
 files by hand.
 
@@ -56,7 +57,7 @@ Authorization: Bearer <MEMBER_API_TOKEN>
 
 The local default base URL is `http://127.0.0.1:9000`. A manager on another host
 uses the public HTTPS base URL in its exported map; SSH access is optional and
-operator-provisioned only. Use `API.md` for every endpoint and error code.
+operator-provisioned only. Consult the relevant section of `API.md` when needed.
 
 ## Generation check and stale delegation prevention
 
@@ -128,6 +129,12 @@ Use the per-member document API (`GET|PUT /v1/<route>/files/agents-md`,
 `GET` revision/ETag with `If-Match` on updates; a stale update returns `412`
 and requires re-reading before retrying. Never print document secrets or tokens;
 see `API.md`.
+
+## Per-member training
+
+- Check `GET /v1/<route>/training` with the member bearer before delegation, after completion and when resuming.
+- Only if `enabled: true`, read and follow `TRAINING.md` beside `members-map.yaml` for that bot.
+- If disabled, verify the task normally without loading the guide, submitting reviews or making automatic edits.
 
 ## Task tracking and external communication
 

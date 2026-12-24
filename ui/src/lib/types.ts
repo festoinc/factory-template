@@ -195,3 +195,134 @@ export interface MemberDocumentResponse {
 export type AgentResponse = MemberDocumentResponse;
 export type ProjectResponse = MemberDocumentResponse;
 export type TasksGuideResponse = MemberDocumentResponse;
+
+export type TrainingDecision = 'changed' | 'no_change';
+export type TrainingAcceptance = 'accepted' | 'rejected' | 'blocked';
+export type TrainingAssessmentStatus = 'followed' | 'missed' | 'unverifiable';
+
+export interface TrainingPendingReview {
+  task_id: string;
+  awaiting_since: string;
+  setting_revision: number;
+  instruction_revision: string | null;
+  task_created_at: string | null;
+  task_finished_at: string | null;
+}
+
+export interface TrainingPublication {
+  id: string;
+  kind: string;
+  review_id: string;
+  undo_id: string | null;
+  status: string;
+  before_revision: string;
+  after_revision: string;
+  observed_revision: string | null;
+  conflict_reason: string | null;
+  last_error: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface TrainingSummary {
+  enabled: boolean;
+  revision: number;
+  updated_at: string;
+  review_count: number;
+  changed_count: number;
+  no_change_count: number;
+  reverted_count: number;
+  last_improvement_at: string | null;
+  pending_count: number;
+  pending_reviews: TrainingPendingReview[];
+  unresolved_publication_count: number;
+  unresolved_publications: TrainingPublication[];
+}
+
+export interface TrainingToggleResponse extends TrainingSummary {
+  changed: boolean;
+}
+
+export interface TrainingReviewSummary {
+  id: string;
+  task_id: string;
+  actor: string;
+  created_at: string;
+  acceptance: TrainingAcceptance;
+  observation: string;
+  rationale: string;
+  evidence: string | null;
+  missing_evidence: string | null;
+  decision: TrainingDecision;
+  instruction_revision: string | null;
+  setting_revision: number;
+  before_revision: string | null;
+  after_revision: string | null;
+  publication_status: string;
+  edit_count: number;
+  undone: boolean;
+  undone_at: string | null;
+}
+
+export interface TrainingEdit {
+  op: 'replace';
+  old_text: string;
+  new_text: string;
+}
+
+export interface TrainingUndo {
+  id: string;
+  review_id: string;
+  actor: string;
+  status: string;
+  before_revision: string;
+  after_revision: string;
+  created_at: string;
+  completed_at: string | null;
+  conflict_reason: string | null;
+  publication: TrainingPublication | null;
+}
+
+export interface TrainingAssessment {
+  target_review_id: string;
+  status: TrainingAssessmentStatus;
+  evidence: string | null;
+  created_at: string;
+  review_id?: string;
+  task_id?: string | null;
+}
+
+export interface TrainingReviewDetail extends TrainingReviewSummary {
+  edits: TrainingEdit[];
+  publication: TrainingPublication | null;
+  undos: TrainingUndo[];
+  undo: TrainingUndo | null;
+  assessments: TrainingAssessment[];
+  follow_up_assessments: TrainingAssessment[];
+  can_undo: boolean;
+}
+
+export interface TrainingHistoryPage {
+  items: TrainingReviewSummary[];
+  next_cursor: string | null;
+  total: number;
+}
+
+export interface TrainingUndoResponse {
+  review: TrainingReviewDetail;
+  undo: TrainingUndo;
+  revision: string;
+  publication_status: string;
+  replayed: boolean;
+}
+
+
+export interface MemberTaskSummary {
+  id: string;
+  status: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  outcome: string | null;
+  summary: string | null;
+}

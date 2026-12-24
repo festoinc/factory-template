@@ -8,6 +8,7 @@ import {
   type TaskStore,
 } from "./db.js";
 import type { LessonStore } from "./lessons.js";
+import type { TrainingService } from "./training.js";
 import {
   canonicalRoleDigest,
   readEffectiveDocument,
@@ -26,6 +27,7 @@ export interface LifecycleControlOptions {
   lessons: LessonStore;
   worker: Worker;
   runner?: Runner;
+  training?: TrainingService;
   logger: Logger;
 }
 
@@ -98,7 +100,12 @@ export async function processLifecycleRequest(
       const snapshot = db.resumeLifecycle(operationId);
       if (snapshot.state === "ready") {
         try {
-          lessons.retryUnpublished((id) => options.logger.warn(`Could not publish approved lesson ${id}`));
+          await options.training?.recoverPublications();
+        } catch {
+          // Training publication recovery is best-effort and must not block admission resume.
+        }
+        try {
+          await lessons.retryUnpublished((id) => options.logger.warn(`Could not publish approved lesson ${id}`));
         } catch {
           // Publication retries are best-effort and must not block admission resume.
         }

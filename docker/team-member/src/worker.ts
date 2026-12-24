@@ -1,5 +1,7 @@
+import path from "node:path";
 import { errorMessage, redactSecrets, type AppConfig, type Logger } from "./config.js";
 import { DockerLifecycle, composeProjectNameForTask } from "./docker-lifecycle.js";
+import { documentRevision, readDocumentContent } from "./documents.js";
 import type { TaskRecord, TaskStore } from "./db.js";
 import type { Runner } from "./pi-runner.js";
 
@@ -162,6 +164,12 @@ export class Worker {
     let outcome: { finalText: string | null } | null = null;
     let rawError: unknown = null;
     try {
+      try {
+        const instructions = readDocumentContent(path.join(this.config.agentDir, "AGENTS.md"));
+        this.db.recordTaskInstructionRevision(task.id, documentRevision(instructions ?? ""));
+      } catch (error) {
+        this.logger.warn(`Failed to capture instruction revision for ${task.id}: ${errorMessage(error)}`);
+      }
       outcome = await this.runner.runTask({
         taskId: task.id,
         message: task.message,

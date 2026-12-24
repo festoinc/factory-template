@@ -68,6 +68,28 @@ export interface TaskRecord {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  training_eligible: boolean;
+  training_setting_revision: number | null;
+  training_instruction_revision: string | null;
+}
+
+export interface TrainingSetting {
+  enabled: boolean;
+  revision: number;
+  updated_at: string;
+}
+
+export class TrainingSettingError extends Error {
+  status: number;
+  code: string;
+  currentRevision: number;
+  constructor(message: string, currentRevision: number) {
+    super(message);
+    this.name = "TrainingSettingError";
+    this.status = 412;
+    this.code = "setting_revision_mismatch";
+    this.currentRevision = currentRevision;
+  }
 }
 
 interface TaskRow {
@@ -81,6 +103,9 @@ interface TaskRow {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  training_eligible: number | null;
+  training_setting_revision: number | null;
+  training_instruction_revision: string | null;
 }
 
 function nowIso(): string {
@@ -98,6 +123,9 @@ function parseResult(raw: string | null): unknown | null {
 
 function rowToTask(row: TaskRow | undefined): TaskRecord | null {
   if (!row) return null;
+  const settingRevision = row.training_setting_revision === null || row.training_setting_revision === undefined
+    ? null
+    : Number(row.training_setting_revision);
   return {
     id: row.id,
     message: row.message,
@@ -108,6 +136,10 @@ function rowToTask(row: TaskRow | undefined): TaskRecord | null {
     created_at: row.created_at,
     started_at: row.started_at ?? null,
     finished_at: row.finished_at ?? null,
+    training_eligible: Number(row.training_eligible ?? 0) === 1,
+    training_setting_revision:
+      settingRevision !== null && Number.isSafeInteger(settingRevision) ? settingRevision : null,
+    training_instruction_revision: row.training_instruction_revision ?? null,
   };
 }
 
@@ -129,7 +161,15 @@ export class TaskStore {
   private migrate(): void {
     const row = this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
     const current = Number(row?.user_version ?? 0);
-    if (current >= 2) return;
+    if (current >= 3) return;
+
+    // Detect an existing pre-training schema before creating any new tables.
+    // Brand-new member databases start with training enabled; migrated ones
+    // (including legacy databases with no tasks) start disabled.
+    const existingTable = this.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1")
+      .get() as { name?: string } | undefined;
+    const legacySchema = current > 0 || Boolean(existingTable?.name);
 
     this.db.exec("BEGIN IMMEDIATE;");
     try {
@@ -165,13 +205,156 @@ export class TaskStore {
           published_at TEXT,
           UNIQUE(task_id, lesson)
         );
-        PRAGMA user_version = 2;
       `);
+
+      const taskColumns = new Set(
+        (this.db.prepare("PRAGMA table_info(tasks)").all() as unknown as Array<{ name: string }>).map((column) => column.name),
+      );
+      if (!taskColumns.has("training_eligible")) {
+        this.db.exec("ALTER TABLE tasks ADD COLUMN training_eligible INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!taskColumns.has("training_setting_revision")) {
+        this.db.exec("ALTER TABLE tasks ADD COLUMN training_setting_revision INTEGER");
+      }
+      if (!taskColumns.has("training_instruction_revision")) {
+        this.db.exec("ALTER TABLE tasks ADD COLUMN training_instruction_revision TEXT");
+      }
+
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS training_settings (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+          revision INTEGER NOT NULL CHECK (revision >= 1),
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS training_pending (
+          task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+          setting_revision INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_training_pending_created_at
+          ON training_pending (created_at);
+        CREATE TABLE IF NOT EXISTS training_reviews (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+          actor TEXT NOT NULL,
+          acceptance TEXT NOT NULL CHECK (acceptance IN ('accepted', 'rejected', 'blocked')),
+          observation TEXT NOT NULL,
+          rationale TEXT NOT NULL,
+          evidence TEXT,
+          missing_evidence TEXT,
+          decision TEXT NOT NULL CHECK (decision IN ('changed', 'no_change')),
+          request_hash TEXT NOT NULL,
+          setting_revision INTEGER NOT NULL,
+          instruction_revision TEXT,
+          before_revision TEXT,
+          after_revision TEXT,
+          publication_status TEXT NOT NULL CHECK (publication_status IN ('not_applicable', 'pending', 'published', 'unapplied', 'conflict')),
+          edits_json TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_training_reviews_created_at
+          ON training_reviews (created_at DESC);
+        CREATE TABLE IF NOT EXISTS training_undo_events (
+          id TEXT PRIMARY KEY,
+          review_id TEXT NOT NULL UNIQUE REFERENCES training_reviews(id),
+          actor TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('pending', 'published', 'conflict')),
+          before_revision TEXT NOT NULL,
+          after_revision TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          completed_at TEXT,
+          conflict_reason TEXT
+        );
+        CREATE TABLE IF NOT EXISTS training_assessments (
+          id TEXT PRIMARY KEY,
+          review_id TEXT NOT NULL REFERENCES training_reviews(id),
+          target_review_id TEXT NOT NULL REFERENCES training_reviews(id),
+          status TEXT NOT NULL CHECK (status IN ('followed', 'missed', 'unverifiable')),
+          evidence TEXT,
+          created_at TEXT NOT NULL,
+          UNIQUE (review_id, target_review_id)
+        );
+        CREATE TABLE IF NOT EXISTS training_publications (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL CHECK (kind IN ('review_edit', 'undo')),
+          review_id TEXT NOT NULL REFERENCES training_reviews(id),
+          undo_id TEXT REFERENCES training_undo_events(id),
+          status TEXT NOT NULL CHECK (status IN ('pending', 'published', 'unapplied', 'conflict')),
+          before_revision TEXT NOT NULL,
+          after_revision TEXT NOT NULL,
+          target_content TEXT,
+          observed_revision TEXT,
+          conflict_reason TEXT,
+          last_error TEXT,
+          created_at TEXT NOT NULL,
+          completed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_training_publications_status
+          ON training_publications (status, created_at);
+      `);
+
+      const settingExists = this.db.prepare("SELECT 1 AS present FROM training_settings WHERE id = 1").get();
+      if (!settingExists) {
+        this.db.prepare(
+          "INSERT INTO training_settings (id, enabled, revision, updated_at) VALUES (1, ?, 1, ?)",
+        ).run(legacySchema ? 0 : 1, nowIso());
+      }
+      this.db.exec("PRAGMA user_version = 3;");
       this.db.exec("COMMIT;");
     } catch (error) {
-      this.db.exec("ROLLBACK;");
+      try { this.db.exec("ROLLBACK;"); } catch { /* ignore */ }
       throw error;
     }
+  }
+
+  getTrainingSetting(): TrainingSetting {
+    const row = this.db
+      .prepare("SELECT enabled, revision, updated_at FROM training_settings WHERE id = 1")
+      .get() as { enabled?: number; revision?: number; updated_at?: string } | undefined;
+    if (!row) throw new Error("training settings are missing");
+    return {
+      enabled: Number(row.enabled) === 1,
+      revision: Number(row.revision),
+      updated_at: row.updated_at ?? nowIso(),
+    };
+  }
+
+  updateTrainingEnabled(
+    enabled: boolean,
+    expectedRevision: number | null = null,
+  ): { setting: TrainingSetting; changed: boolean } {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const current = this.getTrainingSetting();
+      if (expectedRevision !== null && expectedRevision !== current.revision) {
+        throw new TrainingSettingError("training setting revision changed", current.revision);
+      }
+      if (current.enabled === enabled) {
+        this.db.exec("COMMIT");
+        return { setting: current, changed: false };
+      }
+      const revision = current.revision + 1;
+      const updatedAt = nowIso();
+      this.db.prepare(
+        "UPDATE training_settings SET enabled = ?, revision = ?, updated_at = ? WHERE id = 1",
+      ).run(enabled ? 1 : 0, revision, updatedAt);
+      // Pending work from an earlier enabled interval can never be revived.
+      this.db.prepare("DELETE FROM training_pending WHERE setting_revision <> ?").run(revision);
+      const setting = this.getTrainingSetting();
+      this.db.exec("COMMIT");
+      return { setting, changed: true };
+    } catch (error) {
+      try { this.db.exec("ROLLBACK;"); } catch { /* ignore */ }
+      throw error;
+    }
+  }
+
+  recordTaskInstructionRevision(id: string, revision: string): boolean {
+    const info = this.db
+      .prepare("UPDATE tasks SET training_instruction_revision = ? WHERE id = ? AND status = 'running'")
+      .run(revision, id);
+    return Number(info.changes) > 0;
   }
 
   getMeta(key: string): string | null {
@@ -456,13 +639,23 @@ export class TaskStore {
           { status: 503, code, retryAfter: 5, state: lifecycle.state },
         );
       }
+      const trainingSetting = this.getTrainingSetting();
       const info = this.db
         .prepare(
-          `INSERT INTO tasks (id, message, status, idempotency_key, created_at)
-           VALUES (?, ?, 'queued', ?, ?)
+          `INSERT INTO tasks
+             (id, message, status, idempotency_key, created_at,
+              training_eligible, training_setting_revision)
+           VALUES (?, ?, 'queued', ?, ?, ?, ?)
            ON CONFLICT(idempotency_key) DO NOTHING`,
         )
-        .run(id, message, idempotencyKey, createdAt);
+        .run(
+          id,
+          message,
+          idempotencyKey,
+          createdAt,
+          trainingSetting.enabled ? 1 : 0,
+          trainingSetting.revision,
+        );
 
       if (Number(info.changes) === 0) {
         if (idempotencyKey !== null) {
@@ -595,6 +788,19 @@ export class TaskStore {
       const result = task?.result as { lesson_candidates?: unknown } | null;
       if (changed.changes && result?.lesson_candidates !== undefined) {
         enqueueCandidates(this.db, id, result.lesson_candidates, now);
+      }
+      if (changed.changes && task) {
+        const setting = this.getTrainingSetting();
+        if (
+          task.training_eligible &&
+          task.training_setting_revision === setting.revision &&
+          setting.enabled
+        ) {
+          this.db.prepare(
+            `INSERT INTO training_pending (task_id, setting_revision, created_at)
+             VALUES (?, ?, ?) ON CONFLICT(task_id) DO NOTHING`,
+          ).run(id, setting.revision, now);
+        }
       }
       this.db.exec("COMMIT");
       return task;

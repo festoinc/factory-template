@@ -7,8 +7,10 @@ import path from 'node:path';
 import {
   MEMBER_IMAGE_PROFILES,
   configureReview,
+  configureTrainingCredentials,
   computeDockerCompanionSpecHash,
   computeMemberSpecHash,
+  computeUiSpecHash,
   loadAndValidateInputs,
 } from './config.mjs';
 import { DOCKER_COMPANION_IMAGE } from './docker-constants.mjs';
@@ -660,6 +662,7 @@ export function createInstalledFixture(t, {
   const inputs = loadAndValidateInputs(root);
   const flowDefinition = loadFlowDefinition(root);
   const reviewKey = configureReview(inputs);
+  const trainingKeys = configureTrainingCredentials(inputs);
   const installationId = readInstallationId(root, { create: true });
 
   // Build fake images and initial containers for each configured member.
@@ -702,11 +705,50 @@ export function createInstalledFixture(t, {
     Mounts: [{ Source: path.join(root, 'nginx/conf.d'), Destination: '/etc/nginx/conf.d', RW: false }],
   });
   const uiId = docker._id('container');
+  const fixtureUiImage = docker.imageIds['factory-ui:local'] || 'sha256:ui';
+  const fixtureUiSpec = computeUiSpecHash({
+    imageId: fixtureUiImage,
+    snapshotHash: uiSnapshot.snapshotHash,
+    network: 'factory-net',
+    containerName: 'factory-ui',
+    gatewayUrl: 'http://factory-nginx',
+    dataDir: '/ui-data',
+    mountSource: path.join(root, 'ui-data'),
+    mountTarget: '/ui-data',
+    mountMode: 'ro',
+    port: 3000,
+    token: inputs.memberApiToken,
+    reviewKey,
+    trainingUiKey: trainingKeys.uiKey,
+    uiUser: inputs.uiUser,
+    uiPass: inputs.uiPass,
+  });
   docker.containers.set('factory-ui', {
     Id: uiId,
     Name: '/factory-ui',
-    Image: docker.imageIds['factory-ui:local'] || 'sha256:ui',
-    Config: { Labels: { ...installationLabels(installationId, 'ui') } },
+    Image: fixtureUiImage,
+    Config: {
+      Labels: {
+        ...installationLabels(installationId, 'ui'),
+        'factory.spec-hash': fixtureUiSpec,
+        'factory.image': fixtureUiImage,
+        'factory.snapshot-hash': uiSnapshot.snapshotHash,
+      },
+      Env: [
+        `MEMBER_API_TOKEN=${inputs.memberApiToken}`,
+        `LESSON_REVIEW_KEY=${reviewKey}`,
+        `TRAINING_UI_KEY=${trainingKeys.uiKey}`,
+        `UI_USER=${inputs.uiUser}`,
+        `UI_PASS=${inputs.uiPass}`,
+      ],
+    },
+    env: {
+      MEMBER_API_TOKEN: inputs.memberApiToken,
+      LESSON_REVIEW_KEY: reviewKey,
+      TRAINING_UI_KEY: trainingKeys.uiKey,
+      UI_USER: inputs.uiUser,
+      UI_PASS: inputs.uiPass,
+    },
     State: { Running: true, Status: 'running', Health: { Status: 'healthy' } },
     Mounts: [{ Source: path.join(root, 'ui-data'), Destination: '/ui-data', RW: false }],
     NetworkSettings: { Networks: { 'factory-net': {} } },
@@ -898,6 +940,9 @@ export function createInstalledFixture(t, {
     inputs,
     flowDefinition,
     reviewKey,
+    trainingKeys,
+    trainingManagerKey: trainingKeys.managerKey,
+    trainingUiKey: trainingKeys.uiKey,
     installationId,
     applied,
     uiSnapshot,

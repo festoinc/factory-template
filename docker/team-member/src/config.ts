@@ -17,6 +17,8 @@ export interface AppConfig {
   gitSshKeyFile: string | null;
   gitRepo: string | null;
   lessonReviewHash: string | null;
+  trainingManagerHash: string | null;
+  trainingUiHash: string | null;
   apiToken: string | null;
   instructionFile: string | null;
   port: number;
@@ -121,6 +123,8 @@ export function loadConfig(env: Env = process.env): AppConfig {
     gitRepo: envValue(env, "GIT_REPO")?.trim() || null,
     apiToken,
     lessonReviewHash: envValue(env, "LESSON_REVIEW_HASH"),
+    trainingManagerHash: envValue(env, "TRAINING_MANAGER_HASH"),
+    trainingUiHash: envValue(env, "TRAINING_UI_HASH"),
     instructionFile: envValue(env, "INSTRUCTION_FILE")?.trim() || null,
     port: parsePort(env),
     workspace,
@@ -143,6 +147,8 @@ export function redactSecrets(input: string, config?: Partial<AppConfig>): strin
     config?.providerApiKey,
     config?.gitSshKey,
     config?.lessonReviewHash,
+    config?.trainingManagerHash,
+    config?.trainingUiHash,
     config?.gitRepo,
     process.env.API_TOKEN,
     process.env.MEMBER_API_TOKEN,
@@ -150,6 +156,10 @@ export function redactSecrets(input: string, config?: Partial<AppConfig>): strin
     process.env.GIT_SSH_KEY,
     process.env.LESSON_REVIEW_HASH,
     process.env.LESSON_REVIEW_KEY,
+    process.env.TRAINING_MANAGER_HASH,
+    process.env.TRAINING_MANAGER_KEY,
+    process.env.TRAINING_UI_HASH,
+    process.env.TRAINING_UI_KEY,
   ];
   for (const secret of secrets) {
     if (typeof secret === "string" && secret.length > 0) {

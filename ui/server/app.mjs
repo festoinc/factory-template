@@ -1,4 +1,5 @@
 import { proxyLessons } from './lessons.mjs';
+import { matchTrainingPath, proxyTraining, validateReviewId, validateTaskId } from './training.mjs';
 import {
   isValidContainerId,
   normalizeContainersPayload,
@@ -359,6 +360,7 @@ export function createRequestHandler({
   gatewayUrl = 'http://factory-nginx',
   memberApiToken = '',
   reviewKey = '',
+  trainingUiKey = '',
   token = '',
   generationFile = null,
   requestTimeoutMs = 5000,
@@ -443,6 +445,58 @@ export function createRequestHandler({
         const [status, payload] = await proxyLessons(req, {
           route, id, gatewayUrl, token: resolvedMemberApiToken, reviewKey, fetchImpl, timeoutMs: documentTimeoutMs,
         });
+        return sendJson(res, status, payload, headOnly);
+      }
+
+      const trainingMatch = matchTrainingPath(pathname);
+      if (trainingMatch) {
+        const route = decodePathSegment(trainingMatch.routeRaw);
+        if (route === null || !snapshot.hasMember(route)) {
+          return sendJson(res, 404, { error: 'not found' }, headOnly);
+        }
+        let reviewId = null;
+        if (trainingMatch.reviewIdRaw !== undefined) {
+          const decodedId = decodePathSegment(trainingMatch.reviewIdRaw);
+          reviewId = validateReviewId(decodedId);
+          if (reviewId === null) {
+            return sendJson(res, 400, { error: 'Invalid review id.', code: 'invalid_request' }, headOnly);
+          }
+        }
+        let taskId = null;
+        if (trainingMatch.taskIdRaw !== undefined) {
+          const decodedTaskId = decodePathSegment(trainingMatch.taskIdRaw);
+          taskId = validateTaskId(decodedTaskId);
+          if (taskId === null) {
+            return sendJson(res, 400, { error: 'Invalid task id.', code: 'invalid_request' }, headOnly);
+          }
+        }
+        const secrets = [resolvedMemberApiToken, reviewKey, trainingUiKey, uiPass, token].filter(Boolean);
+        const [status, payload] = await proxyTraining(req, {
+          action: trainingMatch.action,
+          route,
+          reviewId,
+          taskId,
+          url,
+          gatewayUrl,
+          token: resolvedMemberApiToken,
+          trainingUiKey,
+          fetchImpl,
+          timeoutMs: documentTimeoutMs,
+          secrets,
+          logger,
+        });
+        if (status === 405) {
+          const allow =
+            trainingMatch.action === 'undo'
+              ? 'POST'
+              : trainingMatch.action === 'summary'
+                ? 'GET, HEAD, PUT'
+                : 'GET, HEAD';
+          res.setHeader('Allow', allow);
+        }
+        if (payload && typeof payload.retry_after === 'number') {
+          res.setHeader('Retry-After', String(payload.retry_after));
+        }
         return sendJson(res, status, payload, headOnly);
       }
 
@@ -691,6 +745,7 @@ export function createUiServer({
   gatewayUrl = 'http://factory-nginx',
   memberApiToken = '',
   reviewKey = '',
+  trainingUiKey = '',
   token = '',
   generationFile = null,
   requestTimeoutMs = 5000,
@@ -709,6 +764,7 @@ export function createUiServer({
     gatewayUrl,
     memberApiToken,
     reviewKey,
+    trainingUiKey,
     token,
     generationFile,
     requestTimeoutMs,

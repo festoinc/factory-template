@@ -8,6 +8,9 @@ import {
   computeDockerCompanionSpecHash,
   computeMemberSpecHash,
   deriveReviewCredentials,
+  deriveTrainingCredentials,
+  readTrainingManagerKey,
+  readTrainingUiKey,
   dockerCompanionNameForRoute,
   isSupportedMemberImageName,
   loadAndValidateInputs,
@@ -181,6 +184,8 @@ export function fingerprintUiSource(repoRoot) {
 }
 
 export function buildSharedFingerprints(inputs, reviewKey, repoRoot) {
+  const trainingManagerKey = inputs.trainingManagerKey ?? readTrainingManagerKey(repoRoot);
+  const trainingUiKey = inputs.trainingUiKey ?? readTrainingUiKey(repoRoot);
   return {
     provider: inputs.provider,
     providerApiKeyHash: sha256(inputs.providerApiKey ?? ''),
@@ -188,6 +193,8 @@ export function buildSharedFingerprints(inputs, reviewKey, repoRoot) {
     uiUserHash: sha256(inputs.uiUser ?? ''),
     uiPassHash: sha256(inputs.uiPass ?? ''),
     reviewKeyHash: sha256(reviewKey ?? ''),
+    trainingManagerKeyHash: sha256(trainingManagerKey ?? ''),
+    trainingUiKeyHash: sha256(trainingUiKey ?? ''),
     projectSha256: inputs.projectSha256,
     tasksGuideSha256: sha256(inputs.tasksGuideSha256 ?? ''),
     uiSourceFingerprint: fingerprintUiSource(repoRoot),
@@ -203,6 +210,8 @@ export function sharedChanges(previous, desired) {
     ['uiUserHash', 'UI credentials'],
     ['uiPassHash', 'UI credentials'],
     ['reviewKeyHash', 'lesson review key'],
+    ['trainingManagerKeyHash', 'training manager key'],
+    ['trainingUiKeyHash', 'training UI key'],
     ['projectSha256', 'shared PROJECT.md seed'],
     ['tasksGuideSha256', 'shared task guide seed'],
     ['uiSourceFingerprint', 'UI image/source'],
@@ -980,6 +989,7 @@ export async function planTeam({
   let inputs;
   let flowDefinition;
   let reviewKey = null;
+  let trainingKeys = null;
   try {
     inputs = inputsOverride ?? loadAndValidateInputs(repoRoot);
     flowDefinition = flowOverride ?? loadFlowDefinition(repoRoot);
@@ -988,6 +998,10 @@ export async function planTeam({
     reviewKey = deriveReviewCredentials(inputs);
     if (reviewKey === null) {
       blockers.push('Lesson review key is missing from members/.lesson-review-key; run .factory/install.sh to repair');
+    }
+    trainingKeys = deriveTrainingCredentials(inputs);
+    if (trainingKeys === null) {
+      blockers.push('Training manager/UI keys are missing from members/.training-manager-key and members/.training-ui-key; run .factory/install.sh to repair');
     }
   } catch (error) {
     blockers.push(error.message);
@@ -1878,7 +1892,7 @@ export async function planTeam({
     appliedOutputs.workflowHash !== comparisonHashes.workflowYaml ||
     Boolean(actualManagerIssue);
   const sharedChangesDashboard = sharedDiff.some((entry) =>
-    ['uiSourceFingerprint', 'uiUserHash', 'uiPassHash', 'apiTokenHash', 'reviewKeyHash'].includes(entry.key),
+    ['uiSourceFingerprint', 'uiUserHash', 'uiPassHash', 'apiTokenHash', 'reviewKeyHash', 'trainingUiKeyHash'].includes(entry.key),
   );
   const dashboardNeedsRefresh =
     routeSetChanged ||
@@ -1988,6 +2002,7 @@ export async function planTeam({
     flowDefinition,
     installationId,
     reviewKey,
+    trainingKeys,
     desiredShared,
     sharedDiff,
     imagePlan,

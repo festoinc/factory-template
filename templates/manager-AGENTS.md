@@ -89,6 +89,12 @@ paths, checks/tests), not claims. Follow `on_failure` and workflow transitions;
 retry with a new idempotency key after terminal failure and escalate repeated
 failures or blockers to the user.
 
+## Per-member training
+
+- Check `GET /v1/<route>/training` with the member bearer before delegation, after completion and when resuming.
+- Only if `enabled: true`, read and follow `.factory/TRAINING.md` for that bot.
+- If disabled, verify the task normally without loading the guide, submitting reviews or making automatic edits.
+
 ## Per-member documents
 
 Use the gateway endpoints in `.factory/API.md` (`GET|PUT

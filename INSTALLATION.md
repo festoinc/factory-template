@@ -625,18 +625,51 @@ Notes:
   publishes new generations for route/role/flow changes without rebuilding or
   recreating `factory-ui`; `.factory/install.sh` upgrades the UI image itself. Member
   statuses poll live every 60 seconds, and the Members page loads each member's three
-  documents and (for `docker_access: isolated`) live environment status from that
-  container through the UI backend; pressing **Refresh** reloads configuration, open
-  document viewers, lessons and open Docker details. Retired routes disappear from
-  config, status polling, lesson routes and document endpoints. Snapshot
+  documents, training summary/history and (for `docker_access: isolated`) live
+  environment status from that container through the UI backend; pressing **Refresh**
+  reloads configuration, open document viewers, training status, open training
+  history, lessons and open Docker details. Retired routes disappear from config,
+  status polling, lesson and training routes, and document endpoints. Snapshot
   `PROJECT.md` (Flow page) still changes only when a new snapshot is published.
 - `factory-ui` has no host port, mounts only `.factory/ui-data:/ui-data:ro`, receives
-  `MEMBER_API_TOKEN` and `LESSON_REVIEW_KEY` as backend-only env, and uses `GATEWAY_URL=http://factory-nginx`.
+  `MEMBER_API_TOKEN`, `LESSON_REVIEW_KEY` and the separate `TRAINING_UI_KEY` as
+  backend-only env, and uses `GATEWAY_URL=http://factory-nginx`.
   Never put secrets in UI inputs; responses and built assets must not contain tokens
   or keys.
 - The installer generates `.factory/members/.lesson-review-key` outside the member
   mounts. Preserve it across restarts. No new `.env` entry is needed. Anyone with
   the dashboard login can approve or reject lesson candidates.
+- The installer also generates two independent host-only training secrets outside
+  member mounts: `.factory/members/.training-manager-key` (mode `0600`) and
+  `.factory/members/.training-ui-key` (mode `0600`). Members receive only
+  `TRAINING_MANAGER_HASH` and route-scoped `TRAINING_UI_HASH`; the manager receives
+  `TRAINING_MANAGER_KEY` separately (never in the bundle, `AGENTS.md`, logs or
+  arguments) and only `factory-ui` receives `TRAINING_UI_KEY`. Members receive only
+  hashes/verification material; the UI backend derives the route-scoped
+  `X-Training-UI-Key` server-side and proxies only the setting toggle and undo
+  actions. The dashboard never exposes manager review submission or secrets. No new
+  user-facing training setting is added to `.env` or `global_config.yaml`, and
+  existing installations gain the keys without resetting saved training toggles or
+  history. Rotating either key requires an explicit `.factory/install.sh` run.
+- Each member card on the Members page has one **Training** switch and an expandable
+  **Training history** section. Defaults are **On** for brand-new member databases
+  and **Off** for pre-training databases migrated on upgrade. One switch affects only
+  its member; turning it off stops future automatic role edits immediately while
+  preserving published changes, history and human lesson decisions. Turning it back
+  on applies only to new assignments and never revives old pending reviews. History
+  loads lazily newest-first with **Load older reviews** / **Load all older**, and each
+  review expands to show rationale, observation, acceptance, evidence, exact role
+  diff, publication state, later checks and reversal history. **Undo** is available on
+  applied changes even while Training is off: it previews the affected text, confirms
+  that specific reversal, uses a current live revision, preserves unrelated edits and
+  approved critical lessons, and reports conflicts without overwriting newer text.
+  Pending reviews and interrupted/unapplied/conflicting publications display
+  actionable guidance; restart/lifecycle recovery reconciles journaled publications
+  and unresolved conflicts are surfaced for operator action. For an existing
+  manager, follow the [prompt update instructions](OPERATOR.md#updating-an-existing-manager).
+  Training remains independent of the Lessons
+  page (`/ui/lessons`), where humans approve/reject each candidate and choose
+  severity explicitly in both training modes.
 - On success it exits `0` and prints the summary (gateway URL/routes/map path).
 - On failure: if the failure happens after relocation, inputs now live under
   `.factory/` (`.factory/.env`, `.factory/global_config.yaml`, `.factory/PROJECT.md`,
@@ -832,7 +865,11 @@ reachability at `GET /` and `GET /api/ui/config`. Still verify the actual payloa
   press Refresh to reload open viewers/details). Without login the UI returns 401.
   Docker log tails can contain sensitive project application data; treat them as
   untrusted text and do not paste them into public places.
-- Open `/ui/lessons` to check that the review queue loads. A fresh factory starts
+- Open `/ui/members` to check that each member card shows its own **Training**
+  switch (fresh members On, migrated pre-training members Off), compact review
+  counts and expandable **Training history**; exercise the toggle and, if an applied
+  change exists, undo with its preview. Open `/ui/lessons` to check that the
+  independent human review queue loads. A fresh factory starts
   with no candidates. Review decisions change persistent member state, so leave
   real candidates to the user.
 - Health (no auth): `GET /v1/<route>/health` → `200 {"ok":true}`
@@ -1069,7 +1106,12 @@ review/finalize `AGENTS.md` with you.
     inside their containers — they are not designed for direct chat;
   - start the manager Pi session from the **project root** so `AGENTS.md` loads;
   - authenticated calls require `Authorization: Bearer <MEMBER_API_TOKEN>` from
-    `.factory/.env`;
+    `.factory/.env`; training review decisions additionally require
+    `TRAINING_MANAGER_KEY` (header `X-Training-Manager-Key`) supplied separately
+    to the manager, never bundled and never exchanged for the UI/lesson keys. The
+    user controls each bot's Training switch and undo on `/ui/members`. Keep only
+    the short per-member check in the manager prompt. The manager reads
+    `.factory/TRAINING.md` only when that bot has training enabled.
   - project directory and `.factory/` factory home paths, and emergency stop path;
   - how to update: routine team changes use `.factory/team.sh plan` then
     `.factory/team.sh apply` (add/update/replace/retire routes and role text; retire

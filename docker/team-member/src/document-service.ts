@@ -28,7 +28,11 @@ const locks = new Map<string, Promise<unknown>>();
 export function withDocumentLock<T>(filePath: string, fn: () => T | Promise<T>): Promise<T> {
   const previous = locks.get(filePath) ?? Promise.resolve();
   const run = previous.catch(() => undefined).then(fn);
-  const guard = run.finally(() => {
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  const guard = settled.finally(() => {
     if (locks.get(filePath) === guard) locks.delete(filePath);
   });
   locks.set(filePath, guard);
@@ -80,24 +84,8 @@ export async function writeEffectiveDocument(
   if (Buffer.byteLength(submitted, "utf8") > MAX_DOCUMENT_BYTES) {
     return { status: 413, body: { error: "content exceeds 256 KiB limit" } };
   }
-  let stored: string;
-  if (spec.isAgents) {
-    let rendered: ReturnType<typeof renderEffectiveAgentsMd>;
-    try {
-      rendered = renderEffectiveAgentsMd(submitted, lessons.criticalRules(), options.allowEmptyRole === true);
-    } catch {
-      return { status: 500, body: { error: "unable to render member instructions" } };
-    }
-    if (!rendered.ok) return { status: 400, body: { error: rendered.error } };
-    if (Buffer.byteLength(rendered.content, "utf8") > MAX_DOCUMENT_BYTES) {
-      return { status: 413, body: { error: "effective instructions exceed 256 KiB limit" } };
-    }
-    stored = rendered.content;
-  } else {
-    if (submitted.trim() === "") {
-      return { status: 400, body: { error: "content must not be empty or whitespace-only" } };
-    }
-    stored = submitted;
+  if (!spec.isAgents && submitted.trim() === "") {
+    return { status: 400, body: { error: "content must not be empty or whitespace-only" } };
   }
 
   return withDocumentLock<DocumentResult>(spec.filePath, (): DocumentResult => {
@@ -116,6 +104,26 @@ export async function writeEffectiveDocument(
           },
         };
       }
+    }
+    let stored: string;
+    if (spec.isAgents) {
+      let rendered: ReturnType<typeof renderEffectiveAgentsMd>;
+      try {
+        rendered = renderEffectiveAgentsMd(
+          submitted,
+          lessons.criticalRules(),
+          options.allowEmptyRole === true,
+        );
+      } catch {
+        return { status: 500, body: { error: "unable to render member instructions" } };
+      }
+      if (!rendered.ok) return { status: 400, body: { error: rendered.error } };
+      if (Buffer.byteLength(rendered.content, "utf8") > MAX_DOCUMENT_BYTES) {
+        return { status: 413, body: { error: "effective instructions exceed 256 KiB limit" } };
+      }
+      stored = rendered.content;
+    } else {
+      stored = submitted;
     }
     const current = readDocumentContent(spec.filePath);
     const currentRevision = current === null ? null : documentRevision(current);

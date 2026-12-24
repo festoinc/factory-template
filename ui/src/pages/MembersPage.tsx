@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 
 import { Markdown } from '../components/Markdown';
+import TrainingSection from '../components/TrainingSection';
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -984,6 +985,8 @@ function MemberCard({
           environment={status.environment || fallbackEnvironment(member)}
           refreshToken={refreshToken}
         />
+
+        <TrainingSection route={member.route} refreshToken={refreshToken} />
 
         <Separator />
         <div className="space-y-2">

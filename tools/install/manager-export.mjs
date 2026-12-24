@@ -16,21 +16,18 @@ import {
 } from './state.mjs';
 import { appliedWorkflowRelativePath } from './generators.mjs';
 
-export const MANAGER_BUNDLE_SCHEMA_VERSION = 1;
+export const MANAGER_BUNDLE_SCHEMA_VERSION = 2;
 export const DEFAULT_MANAGER_BASE_URL = 'http://127.0.0.1:9000';
-export const MANAGER_BUNDLE_FILES = Object.freeze([
-  'API.md',
-  'MANAGER.md',
-  'PROJECT.md',
-  'how_to_work_with_tasks.md',
-  'members-map.yaml',
-]);
-
 const HOST_TEXT_FILES = Object.freeze([
-  'MANAGER.md',
   'API.md',
+  'MANAGER.md',
   'PROJECT.md',
+  'TRAINING.md',
   'how_to_work_with_tasks.md',
+]);
+export const MANAGER_BUNDLE_FILES = Object.freeze([
+  ...HOST_TEXT_FILES,
+  'members-map.yaml',
 ]);
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const ROUTE_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -179,7 +176,7 @@ function resolvedPathWithoutSymlinks(filePath) {
 }
 
 function expectedPriorBundleFiles(manifest) {
-  if (!isPlainObject(manifest) || manifest.schemaVersion !== MANAGER_BUNDLE_SCHEMA_VERSION) {
+  if (!isPlainObject(manifest) || ![1, MANAGER_BUNDLE_SCHEMA_VERSION].includes(manifest.schemaVersion)) {
     throw new Error('manifest schemaVersion is invalid');
   }
   if (!Number.isSafeInteger(manifest.generation) || manifest.generation < 1) {
@@ -199,17 +196,12 @@ function expectedPriorBundleFiles(manifest) {
   if (typeof manifest.base_url !== 'string' || manifest.base_url.length === 0) {
     throw new Error('manifest base_url is invalid');
   }
-  if (!Array.isArray(manifest.files) || manifest.files.length !== 6) {
+  // Only accept the old allowlist when replacing a verified pre-training export.
+  const expected = new Set([...MANAGER_BUNDLE_FILES, manifest.workflow_file]);
+  if (manifest.schemaVersion === 1) expected.delete('TRAINING.md');
+  if (!Array.isArray(manifest.files) || manifest.files.length !== expected.size) {
     throw new Error('manifest files list is invalid');
   }
-  const expected = new Set([
-    'API.md',
-    'MANAGER.md',
-    'PROJECT.md',
-    'how_to_work_with_tasks.md',
-    'members-map.yaml',
-    manifest.workflow_file,
-  ]);
   const entries = new Map();
   for (const entry of manifest.files) {
     if (!isPlainObject(entry) || !isSafeRelativePath(entry.path)) {
@@ -510,7 +502,7 @@ function buildManifest({ applied, baseUrl, workflowFile, membersMapHash, fileEnt
     .map(([relative, entry]) => ({
       path: relative,
       sha256: entry.sha256,
-      bytes: entry.bytes,
+      bytes: entry.buffer.length,
     }))
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const sourceRevision = applied.appliedRevision
@@ -636,37 +628,13 @@ export async function exportManagerBundle({
     const rosterEntry = {
       buffer: Buffer.from(rosterText, 'utf8'),
       sha256: sha256Buffer(rosterText),
-      bytes: Buffer.byteLength(rosterText, 'utf8'),
     };
 
     const fileEntries = new Map();
     for (const [relative, entry] of Object.entries({
       'members-map.yaml': rosterEntry,
-      [applied.outputs.workflowFile]: {
-        buffer: workflowFile.buffer,
-        sha256: workflowFile.sha256,
-        bytes: workflowFile.buffer.length,
-      },
-      'PROJECT.md': {
-        buffer: docs['PROJECT.md'].buffer,
-        sha256: docs['PROJECT.md'].sha256,
-        bytes: docs['PROJECT.md'].buffer.length,
-      },
-      'how_to_work_with_tasks.md': {
-        buffer: docs['how_to_work_with_tasks.md'].buffer,
-        sha256: docs['how_to_work_with_tasks.md'].sha256,
-        bytes: docs['how_to_work_with_tasks.md'].buffer.length,
-      },
-      'MANAGER.md': {
-        buffer: docs['MANAGER.md'].buffer,
-        sha256: docs['MANAGER.md'].sha256,
-        bytes: docs['MANAGER.md'].buffer.length,
-      },
-      'API.md': {
-        buffer: docs['API.md'].buffer,
-        sha256: docs['API.md'].sha256,
-        bytes: docs['API.md'].buffer.length,
-      },
+      [applied.outputs.workflowFile]: workflowFile,
+      ...docs,
     })) {
       if (!isSafeRelativePath(relative)) throw failure(`Unsafe bundle file path: ${relative}`);
       fileEntries.set(relative, entry);

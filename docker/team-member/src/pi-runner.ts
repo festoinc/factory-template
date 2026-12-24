@@ -7,6 +7,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { errorMessage, redactSecrets, type AppConfig, type Logger } from "./config.js";
+import { documentRevision } from "./documents.js";
 import { parseCandidates, SEVERITIES, type Candidate } from "./lessons.js";
 import type { TaskStore } from "./db.js";
 import { buildMemberSystemPrompt } from "./prompts.js";
@@ -52,15 +53,31 @@ export function createTaskBashTool(config: AppConfig, composeProjectName: string
  * staged role instructions (`<agentDir>/AGENTS.md`) are injected. This keeps a
  * manager/project `AGENTS.md` in the workspace out of the member's context.
  */
+interface LoadedInstructions {
+  path: string;
+  content: string | null;
+  revision: string;
+}
+
+function loadMemberInstructions(config: AppConfig): LoadedInstructions {
+  const instructionsPath = path.join(config.agentDir, "AGENTS.md");
+  const content = existsSync(instructionsPath)
+    ? readFileSync(instructionsPath, "utf8")
+    : null;
+  return {
+    path: instructionsPath,
+    content,
+    revision: documentRevision(content ?? ""),
+  };
+}
+
 export function createMemberResourceLoader(
   config: AppConfig,
   settingsManager: SettingsManager = SettingsManager.inMemory(),
+  loaded: LoadedInstructions = loadMemberInstructions(config),
 ): DefaultResourceLoader {
-  const instructionsPath = path.join(config.agentDir, "AGENTS.md");
-  let instructions: string | null = null;
-  if (existsSync(instructionsPath)) {
-    instructions = readFileSync(instructionsPath, "utf8");
-  }
+  const instructionsPath = loaded.path;
+  const instructions = loaded.content;
 
   return new DefaultResourceLoader({
     cwd: config.workspace,
@@ -282,7 +299,7 @@ export class PiRunner implements Runner {
     } as unknown as ToolDefinition;
   }
 
-  private async createTaskAgentSession(composeProjectName: string): Promise<AgentSession> {
+  private async createTaskAgentSession(composeProjectName: string, taskId: string): Promise<AgentSession> {
     const ready = await this.probeModel();
     if (!ready || !this.modelRuntime || !this.modelRuntime.getModel(this.config.provider!, this.config.model!)) {
       throw new Error(this.modelProbeError ?? "Model is not ready");
@@ -294,7 +311,13 @@ export class PiRunner implements Runner {
     this.db.setMeta(SESSION_META_KEY, sessionManager.getSessionId());
 
     const settingsManager = SettingsManager.inMemory();
-    const resourceLoader = createMemberResourceLoader(this.config, settingsManager);
+    const loadedInstructions = loadMemberInstructions(this.config);
+    this.db.recordTaskInstructionRevision(taskId, loadedInstructions.revision);
+    const resourceLoader = createMemberResourceLoader(
+      this.config,
+      settingsManager,
+      loadedInstructions,
+    );
     await resourceLoader.reload();
 
     const model = this.modelRuntime.getModel(this.config.provider!, this.config.model!);
@@ -330,7 +353,7 @@ export class PiRunner implements Runner {
     const composeProjectName =
       context.composeProjectName ??
       composeProjectNameForTask(this.config.memberRoute, context.taskId);
-    const session = await this.createTaskAgentSession(composeProjectName);
+    const session = await this.createTaskAgentSession(composeProjectName, context.taskId);
     this.currentRun = { taskId: context.taskId, onResult: context.onResult };
 
     let lastAssistantText: string | null = null;

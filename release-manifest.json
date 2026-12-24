@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "releaseId": "factory-f9ff60a38918e87f",
-  "commit": "314bbbc89629130492fbaf9d3003e369b4f12c45",
-  "sourceModified": false,
-  "contentDigest": "f9ff60a38918e87f8442ab6b44136252ccb8ac6080a1ec2d2ec795b1e28355d4",
+  "releaseId": "factory-b36dea599df5913d",
+  "commit": "696ddedb944410567701f2f83bd7d8135faa84e0",
+  "sourceModified": true,
+  "contentDigest": "b36dea599df5913d9cbf1a34445662f8ff81deb8f168b1feca0b71eddb020644",
   "files": [
     {
       "path": ".env.example",
@@ -17,12 +17,12 @@
     },
     {
       "path": "API.md",
-      "sha256": "fefe401daa1e8dad89b777adc19eb7c74d428a73549b06f13fdeefc84e9ebd84",
+      "sha256": "ab96fb1e9373b28e0f3c0e3ee512e54ad7f97a570fe3deb42101a846e80b5ae2",
       "mode": 420
     },
     {
       "path": "INSTALLATION.md",
-      "sha256": "6995c402349c14704d45855d977747a83f8db8a38afcd80bb77c6b3972114f62",
+      "sha256": "b4f4bd983e0e20a277bb741b298bced0c12a647e9443535a30ca0779b79dc4a3",
       "mode": 420
     },
     {
@@ -32,22 +32,27 @@
     },
     {
       "path": "MANAGER.md",
-      "sha256": "afac68632fd44ba82fc452d4b0ed5ca097ef6c07a2b4ebacdcbb28e661ce1308",
+      "sha256": "4480f4f25f71289c3061197bb530b826f2afca639698f81cb2d36823b2467429",
       "mode": 420
     },
     {
       "path": "OPERATOR.md",
-      "sha256": "94126d0986cd79c8a7fb15ac7f8fdfdaf4a2273a1a0b704d9d5b4527e13f94d8",
+      "sha256": "75b9bb3bb63053d67cf5ed3e18ba5fa748cadebe6708fffc532f8c08c1fd6c94",
       "mode": 420
     },
     {
       "path": "README.md",
-      "sha256": "1b36b82fcbaf35e742a2e03092cf3c2741c086a6afb2cc20eb30ccc7de0491f5",
+      "sha256": "6255a28a832d26969cac24abd29075b9a40e08c47e6278db06cb72ad93bcb526",
       "mode": 420
     },
     {
       "path": "TECH_DETAILS.md",
-      "sha256": "d6d1632549af5f5f00de581a357ad172cda48da60561fedb6c6175f6f340d903",
+      "sha256": "42de0ebd394fdad3354cbe1ff26b17d874f6aff5c2a1fd4233c85063d9ed17f7",
+      "mode": 420
+    },
+    {
+      "path": "TRAINING.md",
+      "sha256": "88936decacdd85d0f0e34621143c256d42e8adba382e0bdcc61892fd508bb2ea",
       "mode": 420
     },
     {
@@ -72,7 +77,7 @@
     },
     {
       "path": "docker/team-member/README.md",
-      "sha256": "4855e39bdefe24569403b23b9f3907d762685e5c5331d5d198cee50707e5c1a8",
+      "sha256": "4c19760cc33d3d4f0091ea5ac7676aaf41bbca65cda1b0c1581e0f3721e173e6",
       "mode": 420
     },
     {
@@ -87,12 +92,12 @@
     },
     {
       "path": "docker/team-member/package.json",
-      "sha256": "8b261364e08fdb43daf90377ea1e891a364e2566e4bf618e1d1adfdd38c8d5aa",
+      "sha256": "08bad7676b312f84f1d01c23ec44682904cff1cac1c5a253a1b4a01144da3d1a",
       "mode": 420
     },
     {
       "path": "docker/team-member/src/config.ts",
-      "sha256": "5d3d5bb726f05d7975b9b79813f2522ae23ee7379494b8a65d49651680fb1936",
+      "sha256": "3dbffaffc400901f99cac23bc041d50b7987b478ff1912b2778a97d84d83b464",
       "mode": 420
     },
     {
@@ -102,7 +107,7 @@
     },
     {
       "path": "docker/team-member/src/db.ts",
-      "sha256": "a9076d1a7486b60fe4d5477c096d4211b68c8b93bb0bcf6e18d84a98267cf292",
+      "sha256": "1a1ae9acd1a0ca2e8587eaada024d60608f72bdf0c8483b2f0f6eb1c5e1b13a2",
       "mode": 420
     },
     {
@@ -117,7 +122,7 @@
     },
     {
       "path": "docker/team-member/src/document-service.ts",
-      "sha256": "b0eedde67484ba5d7c096601d59fc5a54f3973ab865ccd21571bd341e355082c",
+      "sha256": "880e1a3de28ef5aed0698693798d14efa7d5ddbc24283bb9a64aa29cd3f96b86",
       "mode": 420
     },
     {
@@ -127,17 +132,17 @@
     },
     {
       "path": "docker/team-member/src/lessons.ts",
-      "sha256": "bf40e769bd919b7050508500b4aa4c2ef9061af8a27f2afe959318bd4a88cd32",
+      "sha256": "8f989c996dfa7f1be1dd7869ac734ecdc83c9fa576b32fb61b7ddfabb51d45cd",
       "mode": 420
     },
     {
       "path": "docker/team-member/src/lifecycle.ts",
-      "sha256": "94b934eefffe97492d1592dc498dbe61ad15283195afe00bc57e1d89fbcbf81c",
+      "sha256": "b56c021c114126fb53b39256764ca70ffc12a07c2761ba64cf8690aa25ff60f2",
       "mode": 420
     },
     {
       "path": "docker/team-member/src/pi-runner.ts",
-      "sha256": "fa8f32b2595834c0755850c2280825640f9ec3054bbf48995329b9940f3b715d",
+      "sha256": "2e181631f50435095207c0d0c7604ea96566764e8b451e051334533d36a6d5ef",
       "mode": 420
     },
     {
@@ -147,17 +152,22 @@
     },
     {
       "path": "docker/team-member/src/server.ts",
-      "sha256": "a6cf1501276f95df0f9e80edd5f624a9f0f436a32dfe4b0357d0af6017c14c8c",
+      "sha256": "31fc2a757e6d987a51cc5204588fba1fbc2110e35dfc5953c6ac30446adab988",
       "mode": 420
     },
     {
       "path": "docker/team-member/src/task-environment.ts",
-      "sha256": "785b260cbde13c416b3320fa1383092ebe4365d1e36c2e57bffb9cc424ca6bd2",
+      "sha256": "f5589e0a4d97c34b06ec9b2e279964b180814ee92c8dd9a09fcd790cca79d4e1",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/training.ts",
+      "sha256": "6dd8606095643216bfa87bc88dc27ed08e02fde76e5be7cc1e4acab9611bf118",
       "mode": 420
     },
     {
       "path": "docker/team-member/src/worker.ts",
-      "sha256": "7647d8e4101399223f9e8c5a9821b131db06fe7a3c70b7d54a58a6d58aef3840",
+      "sha256": "6a610ed73947d366a56f5bd8230a26e8bb53821e7331599117aa3e17eb50462c",
       "mode": 420
     },
     {
@@ -202,7 +212,7 @@
     },
     {
       "path": "templates/manager-AGENTS.md",
-      "sha256": "efcf5c04cf64cd9afdc75f40a7459be28253f702782c311f22e62113dba25903",
+      "sha256": "6fdf0ff6a48621a1011bbc580110d1692b2183ed5224987577ed0ec0524c444f",
       "mode": 420
     },
     {
@@ -217,12 +227,12 @@
     },
     {
       "path": "tools/install/bootstrap.mjs",
-      "sha256": "8f8cfa7c050856dd7b50d505dc12865ae2df2e197c3d9ff5bc357ca56f263eb5",
+      "sha256": "373f552ea0090b79217f49d85d42502ca0ac8a3633e32a3ec2e1cddfd8593d64",
       "mode": 420
     },
     {
       "path": "tools/install/config.mjs",
-      "sha256": "e0ced6961c89e067a620693a3034e25407db6a6b3dbe98d89a282db02708cc48",
+      "sha256": "e5f61fb8dae585bf12d6086be10ec81287d3dc474bfdb8218c280846da3d3e9a",
       "mode": 420
     },
     {
@@ -262,17 +272,17 @@
     },
     {
       "path": "tools/install/install.mjs",
-      "sha256": "24a93dfb08dffa38986430e240b3a9500dc3ec1647138e7def30fce19ae703c0",
+      "sha256": "1b912b24431b3473d9cfc9d6ddb4950609db58f717d733d7121f3eee091c4062",
       "mode": 420
     },
     {
       "path": "tools/install/manager-export.mjs",
-      "sha256": "e5ad2ce9b7c18de2f2ec78b1eb46f9b06e2175779b806715e4ed20cf21aab111",
+      "sha256": "4170c27ba9f7d0ab4cddeb20df087e62ffd79a7a740df715172b410c13118540",
       "mode": 420
     },
     {
       "path": "tools/install/manager.mjs",
-      "sha256": "617090b27a0554eb8783efdc901fd30c3d8471552cca44aa02c6bdb67bcbbf3a",
+      "sha256": "a298dd548e85c3bb2530882ad68ea9a500fefc5e67a0cea90f0b86a46f5c44da",
       "mode": 420
     },
     {
@@ -282,7 +292,7 @@
     },
     {
       "path": "tools/install/migration.mjs",
-      "sha256": "1ab21a73f932b3b04545fc8dd0c91069a0881c1edbce252fd91610e5bcb11a36",
+      "sha256": "b9df74fd35dd93f17058fbbc5ce68195c0b0acefdadf8f7b3b82a696cb19c7a1",
       "mode": 420
     },
     {
@@ -307,7 +317,7 @@
     },
     {
       "path": "tools/install/plan.mjs",
-      "sha256": "ba469f50b9661e8a5ca8b620b4fcca5ea643b7d6c1acde49f38222841d3fdcbb",
+      "sha256": "5886fa65192d9f0ec8196195e89acb66a8bc4df8962cbb3f7bf96a1c6e78131a",
       "mode": 420
     },
     {
@@ -327,7 +337,7 @@
     },
     {
       "path": "tools/install/source.mjs",
-      "sha256": "3ccf8d9ffd8ba661f968a0b44bcb09ceccf5eac5711d41bad293d62b3237a65e",
+      "sha256": "a94f79f9e4d0b2bb3c7e892594e089e28b755ed2bbf925ef72188ca2b86bf96e",
       "mode": 420
     },
     {
@@ -392,7 +402,7 @@
     },
     {
       "path": "ui/server/app.mjs",
-      "sha256": "c9b412a0871aad562300d713fac5e23729c4568dd7dd1170ff9aa2420c5f78cf",
+      "sha256": "8f79499b6a517a27d43628a2ee91cddc837239ec8e7550cb7fe6814b66029802",
       "mode": 420
     },
     {
@@ -402,7 +412,7 @@
     },
     {
       "path": "ui/server/index.mjs",
-      "sha256": "de07be18dc0cf87f15538de3fa22afc203e7f614b9dd772235dd850aa027665e",
+      "sha256": "3ed2b26ea8a4d7280d22b5202cdc13d9e8ccd7b1a66bab1a9094116445057cbe",
       "mode": 420
     },
     {
@@ -426,13 +436,23 @@
       "mode": 420
     },
     {
+      "path": "ui/server/training.mjs",
+      "sha256": "99c1158e3100eb2239585628317a3473ce8264ff40fae2913119de5761ad120a",
+      "mode": 420
+    },
+    {
       "path": "ui/src/App.tsx",
-      "sha256": "0f2324997973360fc41ac9fb39797ea090cc70dd68317ad0a687da76e5dff0e1",
+      "sha256": "92d76038c5b59d26217a5b556d0caa12f0833449fd46ba6896340081e3d08d6e",
       "mode": 420
     },
     {
       "path": "ui/src/components/Markdown.tsx",
       "sha256": "351a7ea096133d64104224035a03295aed431af2b7354b190ab753c3785083fc",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/components/TrainingSection.tsx",
+      "sha256": "dac77281bc6ee36d06764523b0055dec9bbcee536b1bde1b5d5180e052f33d33",
       "mode": 420
     },
     {
@@ -477,7 +497,7 @@
     },
     {
       "path": "ui/src/lib/api.ts",
-      "sha256": "1e4a3db7e8ad4a9eb15d3148c4a6c698f95c9852b6f2e29554d97e7ce7dd720c",
+      "sha256": "6a8b61c9a35ad32c681b040de7974f25c4796771c112beaba6481e5999babfe2",
       "mode": 420
     },
     {
@@ -486,8 +506,13 @@
       "mode": 420
     },
     {
+      "path": "ui/src/lib/trainingHistory.ts",
+      "sha256": "7bafe96ae6294c9b283aa93df519fc1347227493cbf45a147903dd2caafacc1e",
+      "mode": 420
+    },
+    {
       "path": "ui/src/lib/types.ts",
-      "sha256": "b93360326bdaaec95ad4e16ffeece78da4dd6d0045eb5d8e434d5afb23ef6804",
+      "sha256": "a9a366a23ac4908f09d508ff1e932f1410f57f9c02fc9b40d2048d21c5f81a2d",
       "mode": 420
     },
     {
@@ -512,7 +537,7 @@
     },
     {
       "path": "ui/src/pages/MembersPage.tsx",
-      "sha256": "a7cd10440de00188651455548c1b923037a5f6a32319fee95c534745759d47d0",
+      "sha256": "8cacd128037d1d60526a1791da4089ac7069486c5c0cc12900062c8f7414d46d",
       "mode": 420
     },
     {

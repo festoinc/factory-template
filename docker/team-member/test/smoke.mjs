@@ -231,7 +231,7 @@ test("SQLite schema, migrations, queries, and restart recovery", async () => {
   try {
     const store = new TaskStore(dbPath);
     const version = store.db.prepare("PRAGMA user_version").get();
-    assert.equal(version.user_version, 2);
+    assert.equal(version.user_version, 3);
     const journal = store.db.prepare("PRAGMA journal_mode").get();
     assert.equal(String(journal.journal_mode).toLowerCase(), "wal");
 

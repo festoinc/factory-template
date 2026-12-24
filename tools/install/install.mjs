@@ -13,6 +13,7 @@ import {
   MEMBER_DOCKER_SOCKET_PATH,
   MEMBER_IMAGE_PROFILES,
   configureReview,
+  configureTrainingCredentials,
   computeDockerCompanionSpecHash,
   computeMemberSpecHash,
   computeNginxSpecHash,
@@ -1202,7 +1203,7 @@ function reconcileNginx(docker, configPath, configContent, { installationId = nu
   log(`Nginx: created ${NGINX_CONTAINER}`);
 }
 
-function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDir, memberApiToken, reviewKey, uiUser, uiPass, installationId = null }) {
+function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDir, memberApiToken, reviewKey, trainingUiKey, uiUser, uiPass, installationId = null }) {
   const args = [
     '--name',
     UI_CONTAINER,
@@ -1228,6 +1229,8 @@ function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDi
     '-e',
     'LESSON_REVIEW_KEY',
     '-e',
+    'TRAINING_UI_KEY',
+    '-e',
     'UI_USER',
     '-e',
     'UI_PASS',
@@ -1239,13 +1242,19 @@ function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDi
     `PORT=${UI_PORT}`,
     UI_IMAGE,
   ];
-  docker.runDetached(args, { MEMBER_API_TOKEN: memberApiToken, LESSON_REVIEW_KEY: reviewKey, UI_USER: uiUser, UI_PASS: uiPass });
+  docker.runDetached(args, {
+    MEMBER_API_TOKEN: memberApiToken,
+    LESSON_REVIEW_KEY: reviewKey,
+    TRAINING_UI_KEY: trainingUiKey,
+    UI_USER: uiUser,
+    UI_PASS: uiPass,
+  });
   log(`UI: created ${UI_CONTAINER}`);
 }
 
 function reconcileUi(
   docker,
-  { imageId, snapshotHash, snapshotDir, memberApiToken, reviewKey, uiUser, uiPass, installationId = null, createOnly = false },
+  { imageId, snapshotHash, snapshotDir, memberApiToken, reviewKey, trainingUiKey, uiUser, uiPass, installationId = null, createOnly = false },
 ) {
   const specHash = computeUiSpecHash({
     imageId,
@@ -1260,6 +1269,7 @@ function reconcileUi(
     port: UI_PORT,
     token: memberApiToken,
     reviewKey,
+    trainingUiKey,
     uiUser,
     uiPass,
   });
@@ -1299,6 +1309,7 @@ function reconcileUi(
         snapshotDir,
         memberApiToken,
         reviewKey,
+        trainingUiKey,
         uiUser,
         uiPass,
         installationId,
@@ -1312,6 +1323,7 @@ function reconcileUi(
       snapshotDir,
       memberApiToken,
       reviewKey,
+      trainingUiKey,
       uiUser,
       uiPass,
       installationId,
@@ -1416,6 +1428,7 @@ function printSuccess(inputs, images, membersMapPath) {
     log(`  ${member.route} -> ${GATEWAY_URL}/v1/${member.route}/ -> ${member.name}`);
   }
   log('Authenticated calls require: Authorization: Bearer $MEMBER_API_TOKEN (token loaded from .env; value not printed).');
+  log('Manager training decisions require TRAINING_MANAGER_KEY separately (protected host file members/.training-manager-key; value not printed and never bundled).');
 }
 
 function buildImagePinsFromResolved(inputs, images) {
@@ -1520,7 +1533,7 @@ function readMembersMapRoutes(repoRoot) {
   return entries ? new Set(entries.keys()) : null;
 }
 
-function buildSyntheticLegacyMember({ repoRoot, inputs, route, mapEntry, reviewKey }) {
+function buildSyntheticLegacyMember({ repoRoot, inputs, route, mapEntry, reviewKey, trainingManagerKey, trainingUiKey }) {
   const template = inputs.members[0];
   if (!template) return null;
   const instructionFile = typeof mapEntry.instruction_file === 'string' && mapEntry.instruction_file.trim()
@@ -1538,6 +1551,7 @@ function buildSyntheticLegacyMember({ repoRoot, inputs, route, mapEntry, reviewK
   const ls = fs.readFileSync(instructionAbs);
   const instructionSha256 = crypto.createHash('sha256').update(ls).digest('hex');
   const credential = crypto.createHmac('sha256', reviewKey).update(route).digest('hex');
+  const uiTrainingCredential = crypto.createHmac('sha256', trainingUiKey).update(route).digest('hex');
   const env = {
     PROVIDER: inputs.provider,
     MODEL: model,
@@ -1553,6 +1567,8 @@ function buildSyntheticLegacyMember({ repoRoot, inputs, route, mapEntry, reviewK
     TASKS_GUIDE_SEED_FILE: '/seed/how_to_work_with_tasks.md',
     GIT_ACCESS: '0',
     LESSON_REVIEW_HASH: crypto.createHash('sha256').update(credential).digest('hex'),
+    TRAINING_MANAGER_HASH: crypto.createHash('sha256').update(trainingManagerKey).digest('hex'),
+    TRAINING_UI_HASH: crypto.createHash('sha256').update(uiTrainingCredential).digest('hex'),
   };
   if (dockerEnabled) env.DOCKER_HOST = MEMBER_DOCKER_HOST;
   const workspaceDir = path.join(repoRoot, 'members', route, 'workspace');
@@ -2024,6 +2040,9 @@ export async function runInstallUpgrade({
       throw new InstallError('Installation identity does not match applied state');
     }
     const reviewKey = configureReview(inputs);
+    const trainingKeys = configureTrainingCredentials(inputs);
+    const trainingManagerKey = trainingKeys.managerKey;
+    const trainingUiKey = trainingKeys.uiKey;
 
     // Keep pending membership edits separate from a legacy migration: migrate only the published roster.
     const publishedEntries = readMembersMapEntries(repoRoot);
@@ -2089,6 +2108,8 @@ export async function runInstallUpgrade({
           route,
           mapEntry: publishedEntries.get(route) || {},
           reviewKey,
+          trainingManagerKey,
+          trainingUiKey,
         });
         if (synthetic) filteredMembers.push(synthetic);
         else {
@@ -2328,6 +2349,7 @@ export async function runInstallUpgrade({
       port: UI_PORT,
       token: inputsForApply.memberApiToken,
       reviewKey,
+      trainingUiKey,
       uiUser: inputsForApply.uiUser,
       uiPass: inputsForApply.uiPass,
     });
@@ -2513,6 +2535,7 @@ export async function runInstallUpgrade({
               snapshotDir: writtenUi.dir,
               memberApiToken: inputsForApply.memberApiToken,
               reviewKey,
+              trainingUiKey,
               uiUser: inputsForApply.uiUser,
               uiPass: inputsForApply.uiPass,
               installationId,
@@ -2686,7 +2709,15 @@ export async function runInstallUpgrade({
     const appliedState = committed ? committedState : existingApplied;
     if (appliedState) writeLiveGenerationInfo(repoRoot, appliedState);
     if (committed && typeof options.afterUpgradeCommit === 'function') {
-      await options.afterUpgradeCommit({ appliedState, inputs: inputsForApply, images, reviewKey });
+      await options.afterUpgradeCommit({
+        appliedState,
+        inputs: inputsForApply,
+        images,
+        reviewKey,
+        trainingManagerKey,
+        trainingUiKey,
+        trainingKeys,
+      });
     }
     success = true;
     return {
@@ -2697,6 +2728,9 @@ export async function runInstallUpgrade({
       inputsForApply,
       images,
       reviewKey,
+      trainingManagerKey,
+      trainingUiKey,
+      trainingKeys,
       writtenUi: writtenUi || readUiSnapshotManifest(repoRoot),
       lines: applyResult.lines || [],
     };
@@ -2818,6 +2852,8 @@ export async function runFreshInstallation({
     });
 
     const reviewKey = configureReview(inputs);
+    const trainingKeys = configureTrainingCredentials(inputs);
+    const trainingUiKey = trainingKeys.uiKey;
     const checkpoint = () => recordBootstrap(repoRoot, docker, inputs, installationId);
     checkpoint();
     if (
@@ -2871,6 +2907,7 @@ export async function runFreshInstallation({
       snapshotDir: writtenUi.dir,
       memberApiToken: inputs.memberApiToken,
       reviewKey,
+      trainingUiKey,
       uiUser: inputs.uiUser,
       uiPass: inputs.uiPass,
       installationId,

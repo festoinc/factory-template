@@ -3,6 +3,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { LessonStore, isSeverity } from "./lessons.js";
+import { TrainingError, TrainingService, trainingErrorBody } from "./training.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
   createLogger,
@@ -20,7 +21,7 @@ import {
   type TaskRecord,
   type TaskStatus,
 } from "./db.js";
-import { getDocumentSpec } from "./documents.js";
+import { documentRevision, getDocumentSpec, readDocumentContent } from "./documents.js";
 import { readEffectiveDocument, writeEffectiveDocument } from "./document-service.js";
 import { publicLifecycleSnapshot, startLifecycleControl } from "./lifecycle.js";
 import { PiRunner, type Runner } from "./pi-runner.js";
@@ -43,6 +44,7 @@ export interface StartServerOptions {
   worker?: Worker;
   dockerLifecycle?: DockerLifecycle;
   memberEnvironment?: MemberEnvironment;
+  training?: TrainingService;
   logger?: Logger;
   host?: string;
   port?: number;
@@ -53,6 +55,7 @@ export interface StartedServer {
   db: TaskStore;
   runner: Runner;
   worker: Worker;
+  training: TrainingService;
   server: http.Server;
   port: number;
   url: string;
@@ -98,6 +101,139 @@ function safeTokenEqual(provided: string, expected: string): boolean {
     return false;
   }
   return timingSafeEqual(a, b);
+}
+
+function headerString(req: IncomingMessage, name: string): string | null {
+  const value = req.headers[name];
+  return typeof value === "string" ? value : null;
+}
+
+function credentialDigestMatches(provided: string | null, expectedHash: string | null): boolean {
+  if (typeof provided !== "string" || provided.length === 0) return false;
+  if (typeof expectedHash !== "string" || !/^[a-f0-9]{64}$/.test(expectedHash)) return false;
+  const digest = createHash("sha256").update(provided, "utf8").digest("hex");
+  return safeTokenEqual(digest, expectedHash);
+}
+
+function requireTrainingManagerCredential(
+  req: IncomingMessage,
+  res: ServerResponse,
+  config: AppConfig,
+): boolean {
+  if (credentialDigestMatches(headerString(req, "x-training-manager-key"), config.trainingManagerHash)) {
+    return true;
+  }
+  sendJson(res, 403, {
+    error: "training manager credentials required",
+    code: "manager_credential_required",
+  });
+  return false;
+}
+
+function requireTrainingUiCredential(
+  req: IncomingMessage,
+  res: ServerResponse,
+  config: AppConfig,
+): boolean {
+  if (credentialDigestMatches(headerString(req, "x-training-ui-key"), config.trainingUiHash)) {
+    return true;
+  }
+  sendJson(res, 403, {
+    error: "UI training credentials required",
+    code: "ui_credential_required",
+  });
+  return false;
+}
+
+function sendTrainingFailure(
+  res: ServerResponse,
+  error: unknown,
+  config: AppConfig,
+  logger: Logger,
+): void {
+  if (error instanceof TrainingError) {
+    if (error.retryAfter !== null) res.setHeader("Retry-After", String(error.retryAfter));
+    sendJson(res, error.status, trainingErrorBody(error));
+    return;
+  }
+  if (error instanceof LifecycleError) {
+    if (error.retryAfter !== null) res.setHeader("Retry-After", String(error.retryAfter));
+    sendJson(res, error.status, {
+      error: error.message,
+      code: error.code,
+      ...(error.retryAfter !== null ? { retry_after: error.retryAfter } : {}),
+      ...(error.state !== null ? { state: error.state } : {}),
+    });
+    return;
+  }
+  logger.warn(`Training request failed: ${redactSecrets(errorMessage(error), config)}`);
+  sendJson(res, 500, { error: "training request failed", code: "training_failed" });
+}
+
+function currentRoleRevision(config: AppConfig): string | null {
+  const spec = getDocumentSpec(config, "agents-md");
+  if (!spec) return null;
+  try {
+    const content = readDocumentContent(spec.filePath);
+    return content === null ? null : documentRevision(content);
+  } catch {
+    return null;
+  }
+}
+
+function parseSettingRevisionValue(value: unknown, label: string): number {
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new TrainingError(`${label} must be a positive integer`, {
+        status: 400,
+        code: "invalid_revision",
+      });
+    }
+    return value;
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    if (Number.isSafeInteger(parsed) && parsed >= 1) return parsed;
+  }
+  throw new TrainingError(`${label} must be a positive integer`, {
+    status: 400,
+    code: "invalid_revision",
+  });
+}
+
+function expectedSettingRevision(
+  req: IncomingMessage,
+  record: Record<string, unknown>,
+): number | null {
+  const candidates: number[] = [];
+  if (record.expected_revision !== undefined) {
+    candidates.push(parseSettingRevisionValue(record.expected_revision, "expected_revision"));
+  }
+  if (record.revision !== undefined) {
+    candidates.push(parseSettingRevisionValue(record.revision, "revision"));
+  }
+  const ifMatch = headerString(req, "if-match");
+  if (ifMatch !== null && ifMatch.trim().length > 0) {
+    let text = ifMatch.trim();
+    if (text.startsWith("W/")) {
+      throw new TrainingError("weak revisions are not accepted for training changes", {
+        status: 400,
+        code: "weak_revision",
+      });
+    }
+    if (text.startsWith('"') && text.endsWith('"') && text.length >= 2) {
+      text = text.slice(1, -1);
+    }
+    candidates.push(parseSettingRevisionValue(text, "If-Match"));
+  }
+  if (candidates.length === 0) return null;
+  if (candidates.some((value) => value !== candidates[0])) {
+    throw new TrainingError("conflicting training setting revisions in request", {
+      status: 400,
+      code: "invalid_revision",
+    });
+  }
+  return candidates[0];
 }
 
 function requireWritableLifecycle(db: TaskStore): void {
@@ -182,6 +318,10 @@ function decodeId(raw: string): string | null {
   }
 }
 
+function valueIsPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 async function waitForTerminalTask(
   db: TaskStore,
   id: string,
@@ -221,6 +361,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
 
   const db = options.db ?? new TaskStore(config.dbPath);
   const lessons = new LessonStore(db.db, config);
+  const training =
+    options.training ??
+    new TrainingService({ db, config, lessons, logger });
   const ownsDb = !options.db;
   const ownsRunner = !options.runner;
   const startedAt = Date.now();
@@ -244,7 +387,12 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
         throw error;
       }
     }
-    lessons.retryUnpublished((id) => logger.warn(`Could not publish approved lesson ${id}`));
+    try {
+      await training.recoverPublications();
+    } catch (error) {
+      logger.warn(`Training publication recovery failed: ${errorMessage(error)}`);
+    }
+    await lessons.retryUnpublished((id) => logger.warn(`Could not publish approved lesson ${id}`));
     const recovered = db.recoverInterruptedTasks("interrupted by server restart");
     if (recovered > 0) {
       logger.warn(`Marked ${recovered} task(s) as interrupted after restart`);
@@ -278,6 +426,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
       lessons,
       worker,
       runner,
+      training,
       logger,
     });
   } catch (error) {
@@ -367,7 +516,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           return;
         }
         try {
-          const result = lessons.review(review[1], data.status, data.severity);
+          const result = await lessons.review(review[1], data.status, data.severity);
           if (result === "missing") sendJson(res, 404, { error: "unknown lesson" });
           else if (result === "conflict") sendJson(res, 409, { error: "lesson already reviewed" });
           else sendJson(res, 200, result);
@@ -385,6 +534,205 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           }
           logger.warn(`Unable to save or publish review for ${review[1]}`);
           sendJson(res, 500, { error: "review or publication failed" });
+        }
+        return;
+      }
+
+      if (pathname === "/api/v1/training" || pathname.startsWith("/api/v1/training/")) {
+        if (pathname === "/api/v1/training") {
+          if (method === "GET") {
+            sendJson(res, 200, training.getSummary());
+            return;
+          }
+          if (method === "PUT") {
+            if (!requireTrainingUiCredential(req, res, config)) return;
+            const body = await readJsonBody(req);
+            if (!body.ok) {
+              sendJson(res, body.status, { error: body.error, code: "invalid_request" });
+              return;
+            }
+            if (valueIsPlainObject(body.value) === false) {
+              sendJson(res, 400, { error: "request body must be a JSON object", code: "invalid_request" });
+              return;
+            }
+            const record = body.value as Record<string, unknown>;
+            try {
+              if (typeof record.enabled !== "boolean") {
+                throw new TrainingError("enabled must be a boolean", {
+                  status: 400,
+                  code: "invalid_request",
+                });
+              }
+              const expectedRevision = expectedSettingRevision(req, record);
+              if (expectedRevision === null) {
+                throw new TrainingError(
+                  "an expected_revision or strong concrete If-Match revision is required",
+                  { status: 400, code: "revision_required" },
+                );
+              }
+              const result = await training.setEnabled(record.enabled, expectedRevision);
+              const summary = training.getSummary();
+              sendJson(res, 200, { ...summary, changed: result.changed });
+            } catch (error) {
+              sendTrainingFailure(res, error, config, logger);
+            }
+            return;
+          }
+          res.setHeader("Allow", "GET, PUT");
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+
+        if (pathname === "/api/v1/training/history") {
+          if (method !== "GET") {
+            res.setHeader("Allow", "GET");
+            sendJson(res, 405, { error: "method not allowed" });
+            return;
+          }
+          try {
+            const limitParam = url.searchParams.get("limit");
+            let limit = 20;
+            if (limitParam !== null && limitParam !== "") {
+              if (!/^\d+$/.test(limitParam)) {
+                throw new TrainingError("limit must be an integer between 1 and 100", {
+                  status: 400,
+                  code: "invalid_limit",
+                });
+              }
+              limit = Number(limitParam);
+            }
+            const cursorParam = url.searchParams.get("cursor");
+            const cursor = cursorParam === null || cursorParam === "" ? null : cursorParam;
+            sendJson(res, 200, training.listHistory({ limit, cursor }));
+          } catch (error) {
+            sendTrainingFailure(res, error, config, logger);
+          }
+          return;
+        }
+
+        const trainingUndo = /^\/api\/v1\/training\/history\/([^/]+)\/undo$/.exec(pathname);
+        if (trainingUndo) {
+          if (method !== "POST") {
+            res.setHeader("Allow", "POST");
+            sendJson(res, 405, { error: "method not allowed" });
+            return;
+          }
+          if (!requireTrainingUiCredential(req, res, config)) return;
+          const reviewId = decodeId(trainingUndo[1]);
+          if (reviewId === null || reviewId.length === 0 || reviewId.length > 128) {
+            sendJson(res, 400, { error: "invalid review id", code: "invalid_request" });
+            return;
+          }
+          const body = await readJsonBody(req);
+          if (!body.ok) {
+            sendJson(res, body.status, { error: body.error, code: "invalid_request" });
+            return;
+          }
+          if (!valueIsPlainObject(body.value)) {
+            sendJson(res, 400, { error: "request body must be a JSON object", code: "invalid_request" });
+            return;
+          }
+          const ifMatch = headerString(req, "if-match");
+          if (ifMatch === null || ifMatch.trim().length === 0) {
+            sendJson(res, 400, {
+              error: "an exact current If-Match revision is required for undo",
+              code: "revision_required",
+            });
+            return;
+          }
+          try {
+            const result = await training.undoReview(reviewId, body.value, {
+              expectedRevision: ifMatch,
+            });
+            if (typeof result.revision === "string" && result.revision.length > 0) {
+              res.setHeader("ETag", `"${result.revision}"`);
+            }
+            sendJson(res, 200, result);
+          } catch (error) {
+            sendTrainingFailure(res, error, config, logger);
+          }
+          return;
+        }
+
+        const trainingDetail = /^\/api\/v1\/training\/history\/([^/]+)$/.exec(pathname);
+        if (trainingDetail) {
+          if (method !== "GET") {
+            res.setHeader("Allow", "GET");
+            sendJson(res, 405, { error: "method not allowed" });
+            return;
+          }
+          const reviewId = decodeId(trainingDetail[1]);
+          if (reviewId === null || reviewId.length === 0 || reviewId.length > 128) {
+            sendJson(res, 400, { error: "invalid review id", code: "invalid_request" });
+            return;
+          }
+          const detail = training.getReview(reviewId);
+          if (detail === null) {
+            sendJson(res, 404, { error: "review not found", code: "review_not_found" });
+            return;
+          }
+          sendJson(res, 200, detail);
+          return;
+        }
+
+        sendJson(res, 404, { error: "not found" });
+        return;
+      }
+
+      const trainingReview = /^\/api\/v1\/tasks\/([^/]+)\/review$/.exec(pathname);
+      if (trainingReview) {
+        if (method !== "POST") {
+          res.setHeader("Allow", "POST");
+          sendJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        if (!requireTrainingManagerCredential(req, res, config)) return;
+        const taskId = decodeId(trainingReview[1]);
+        if (taskId === null || taskId.length === 0 || taskId.length > 128) {
+          sendJson(res, 400, { error: "invalid task id", code: "invalid_request" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!body.ok) {
+          sendJson(res, body.status, { error: body.error, code: "invalid_request" });
+          return;
+        }
+        if (!valueIsPlainObject(body.value)) {
+          sendJson(res, 400, { error: "request body must be a JSON object", code: "invalid_request" });
+          return;
+        }
+        const record = body.value as Record<string, unknown>;
+        const ifMatch = headerString(req, "if-match");
+        if (
+          record.decision === "changed" &&
+          (ifMatch === null || ifMatch.trim().length === 0)
+        ) {
+          sendJson(res, 400, {
+            error: "an exact current If-Match revision is required for changed reviews",
+            code: "revision_required",
+          });
+          return;
+        }
+        try {
+          const detail = await training.submitReview(taskId, record, {
+            expectedRevision: ifMatch,
+          });
+          let revision: string | null = null;
+          if (detail.publication_status === "published" && detail.after_revision) {
+            revision = detail.after_revision;
+          } else if (detail.decision === "no_change") {
+            revision = currentRoleRevision(config);
+          } else {
+            revision = currentRoleRevision(config);
+          }
+          if (revision) res.setHeader("ETag", `"${revision}"`);
+          sendJson(res, 200, {
+            ...detail,
+            revision,
+            publication_status: detail.publication_status,
+          });
+        } catch (error) {
+          sendTrainingFailure(res, error, config, logger);
         }
         return;
       }
@@ -825,6 +1173,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     db,
     runner,
     worker,
+    training,
     server,
     port: actualPort,
     url: `http://127.0.0.1:${actualPort}`,
