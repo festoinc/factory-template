@@ -15,8 +15,11 @@ import {
   buildDisposableMockEntrypoint,
   buildSmokeHttpHeaders,
   injectMockProviderIntoEntrypoint,
+  newNginxWorkerPids,
+  parseNginxWorkerPids,
   readPublishedWorkflowFiles,
   safetyProblems,
+  validateNginxWorkerBaseline,
 } from './smoke-phase16-lib.mjs';
 import {
   acquireLock,
@@ -260,6 +263,23 @@ exit 1
   assert.equal(fs.existsSync(path.join(root, 'global_config.yaml')), true, 'inputs stay at source root');
   assert.equal(fs.existsSync(path.join(root, 'npm-was-called')), false, 'plan must not run npm');
 
+  // The write path also validates the checkout before relocating or removing Git.
+  for (const file of ['package.json', 'package-lock.json']) {
+    fs.utimesSync(path.join(targetTools, file), new Date(0), new Date(0));
+  }
+  const flow = path.join(root, 'flow.yaml');
+  fs.writeFileSync(flow, fs.readFileSync(flow, 'utf8').replace('member: dev', 'member: absent-route'));
+  const invalid = spawnSync('bash', [path.join(root, 'install.sh')], {
+    cwd: root,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH || ''}` },
+    encoding: 'utf8',
+  });
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /absent-route/);
+  assert.equal(fs.existsSync(path.join(root, '.factory')), false);
+  assert.equal(fs.existsSync(path.join(root, '.git', 'HEAD')), true);
+  assert.equal(fs.existsSync(path.join(root, 'global_config.yaml')), true);
+
   // Missing dependencies must fail without invoking npm ci.
   fs.rmSync(path.join(targetTools, 'node_modules'));
   fs.rmSync(path.join(root, 'npm-was-called'), { force: true });
@@ -273,6 +293,47 @@ exit 1
   assert.equal(fs.existsSync(path.join(root, 'npm-was-called')), false);
   assert.equal(fs.existsSync(path.join(root, '.factory')), false);
   assert.equal(fs.existsSync(path.join(root, '.git', 'HEAD')), true);
+});
+
+test('smoke nginx worker PID baseline observation handles 1, 2, 4 and 8 workers offline', () => {
+  const dockerTop = (pids, masterPid = '999') => [
+    'UID PID PPID C STIME TTY TIME CMD',
+    `root ${masterPid} 1 0 00:00 ? 00:00:00 nginx: master process nginx -g daemon off;`,
+    ...pids.map((pid) => `nginx ${pid} ${masterPid} 0 00:00 ? 00:00:00 nginx: worker process`),
+  ].join('\n');
+
+  for (const count of [1, 2, 4, 8]) {
+    const baselinePids = Array.from({ length: count }, (_, index) => String(10000 + index));
+    const parsedBaseline = parseNginxWorkerPids(dockerTop(baselinePids));
+    assert.deepEqual(parsedBaseline, baselinePids);
+    const validatedBaseline = validateNginxWorkerBaseline(parsedBaseline);
+    assert.deepEqual(validatedBaseline, baselinePids);
+    assert.deepEqual(newNginxWorkerPids(validatedBaseline, parsedBaseline), []);
+
+    // During reload, new workers overlap at least one still-active baseline worker.
+    const newPids = Array.from({ length: count }, (_, index) => String(30000 + index));
+    const overlappingOld = count === 1 ? [baselinePids[0]] : [baselinePids[count - 1]];
+    const observed = parseNginxWorkerPids(dockerTop([...newPids, ...overlappingOld]));
+    assert.deepEqual(newNginxWorkerPids(validatedBaseline, observed), newPids);
+    assert.ok(observed.some((pid) => validatedBaseline.includes(pid)), `${count} workers: baseline overlap expected`);
+
+    // After old workers exit, the same new PIDs remain relative to the baseline.
+    const afterOldExit = parseNginxWorkerPids(dockerTop(newPids));
+    assert.deepEqual(newNginxWorkerPids(validatedBaseline, afterOldExit), newPids);
+    assert.deepEqual(afterOldExit.filter((pid) => validatedBaseline.includes(pid)), []);
+  }
+
+  assert.deepEqual(parseNginxWorkerPids(''), []);
+  assert.deepEqual(
+    parseNginxWorkerPids('UID PID PPID CMD\nroot 55 1 nginx: worker process\nroot 55 1 nginx: worker process'),
+    ['55'],
+  );
+  assert.throws(() => validateNginxWorkerBaseline([]), /baseline is empty/);
+  assert.throws(() => newNginxWorkerPids([], ['42']), /baseline is empty/);
+  assert.throws(
+    () => parseNginxWorkerPids('UID PID PPID CMD\nroot bad 1 nginx: worker process'),
+    /Unable to parse nginx worker PID/,
+  );
 });
 
 test('disposable smoke harness contracts fail closed and mock provider entrypoint/SSE are valid offline', async (t) => {

@@ -126,6 +126,10 @@ export function generateNginxConfig(members, { maintenanceRoutes = [], blockSubm
   lines.push('        proxy_pass http://factory-ui:3000/;');
   lines.push('    }');
   lines.push('');
+  lines.push('    location = /api/manager/generation {');
+  lines.push('        proxy_pass http://factory-ui:3000;');
+  lines.push('    }');
+  lines.push('');
   lines.push('    location /api/ui/ {');
   lines.push('        proxy_pass http://factory-ui:3000;');
   lines.push('    }');

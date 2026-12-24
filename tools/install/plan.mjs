@@ -1016,6 +1016,12 @@ export async function planTeam({
   const pending = (() => {
     try { return loadPendingState(repoRoot); } catch (error) { blockers.push(error.message); return null; }
   })();
+  const upgradePendingFile = path.join(runtimeDir(repoRoot), 'upgrade-pending.json');
+  if (fs.existsSync(upgradePendingFile) && parsedOptions.allowUpgradePending !== true) {
+    blockers.push(
+      'An interrupted external source upgrade is pending; recover it with upgrade.sh --target <factory-home> --apply from the external release before planning or applying team changes',
+    );
+  }
   const lock = inspectLock(repoRoot);
   if (pending && parsedOptions.adoptedOperationId !== pending.operationId) {
     blockers.push(

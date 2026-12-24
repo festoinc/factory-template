@@ -73,6 +73,7 @@ export class FakeMemberData {
     this.docContent = null;
     this.docRevision = null;
     this.bootstrapOperation = null;
+    this.bootstrapOperations = new Set();
     this.probeOverrides = {};
     if (member) this.seedRole(member);
   }
@@ -101,24 +102,30 @@ export class FakeMemberData {
   }
 
   beginStartup(operationId) {
-    if (!operationId) return;
-    if (this.bootstrapOperation === operationId) return;
-    if (this.state === 'held' && this.operationId === operationId) {
+    if (!operationId) return false;
+    if (this.bootstrapOperations.has(operationId)) return false;
+    if (this.state === 'held') {
+      if (this.operationId === operationId) {
+        this.bootstrapOperations.add(operationId);
+        this.bootstrapOperation = operationId;
+      }
+      return false;
+    }
+    if (this.state === 'draining') {
+      if (this.operationId !== operationId) return false;
+      this.state = 'held';
+      this.revision += 1;
+      this.bootstrapOperations.add(operationId);
       this.bootstrapOperation = operationId;
-      return;
+      return true;
     }
-    if (this.state === 'held' && this.operationId !== operationId) throw new Error('lifecycle_operation_mismatch');
-    if (this.state === 'ready' || this.state === 'retired') {
-      this.state = 'held';
-      this.operationId = operationId;
-      this.revision += 1;
-    } else if (this.state === 'draining' && this.operationId === operationId) {
-      this.state = 'held';
-      this.revision += 1;
-    } else if (this.state === 'held' && this.operationId === operationId) {
-      // idempotent
-    }
+    // Ready and retired identities are staged held; queued/running work is preserved.
+    this.state = 'held';
+    this.operationId = operationId;
+    this.revision += 1;
+    this.bootstrapOperations.add(operationId);
     this.bootstrapOperation = operationId;
+    return true;
   }
 
   handle(action, payload = {}) {
@@ -187,7 +194,16 @@ export class FakeMemberData {
     }
     if (action === 'claim') {
       const op = payload.operation_id;
-      if (this.state === 'held' && this.operationId === op) return fakeControlResponse(200, { ...this.lifecycle(), operation_id: op });
+      if (this.state === 'held') {
+        if (this.operationId === op) return fakeControlResponse(200, { ...this.lifecycle(), operation_id: op });
+        return fakeControlResponse(409, { error: 'other operation', code: 'lifecycle_operation_mismatch' });
+      }
+      if (this.state === 'draining') {
+        if (this.operationId !== op) return fakeControlResponse(409, { error: 'other operation', code: 'lifecycle_operation_mismatch' });
+        this.state = 'held';
+        this.revision += 1;
+        return fakeControlResponse(200, { ...this.lifecycle(), operation_id: op });
+      }
       if (this.queued > 0 || this.running > 0) return fakeControlResponse(409, { error: 'busy', code: 'member_busy' });
       this.state = 'held';
       this.operationId = op;
@@ -426,6 +442,10 @@ export class FakeDocker {
     this.calls.push(['start', nameOrId]);
     const info = this.inspectContainer(nameOrId);
     if (!info) throw new Error(`No such container: ${nameOrId}`);
+    if (info.Config.Labels['factory.role'] === 'member' && info.memberData) {
+      const startupOp = info.env && info.env.FACTORY_START_HELD_OPERATION;
+      if (startupOp) info.memberData.beginStartup(startupOp);
+    }
     info.State.Running = true;
     info.State.Status = 'running';
     this.events.push(`start:${info.Name.replace(/^\//, '')}`);
@@ -601,11 +621,16 @@ export function createInstalledFixture(t, {
   flowYaml = null,
   provider = 'anthropic',
   docker = new FakeDocker(),
+  repoRoot = null,
 } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-phase16-'));
-  t.after(() => {
-    try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
-  });
+  const root = repoRoot
+    ? (fs.mkdirSync(repoRoot, { recursive: true }), path.resolve(repoRoot))
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'factory-phase16-'));
+  if (!repoRoot) {
+    t.after(() => {
+      try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+    });
+  }
   writeFile(root, '.factory-home', 'installed\n');
   writeFile(
     root,
@@ -855,6 +880,17 @@ export function createInstalledFixture(t, {
     },
   };
   saveAppliedState(root, applied);
+  writeFile(
+    root,
+    'ui-data/generation.json',
+    `${JSON.stringify({
+      schemaVersion: 1,
+      generation: applied.generation,
+      workflow_file: applied.outputs.workflowFile,
+      workflow_hash: applied.outputs.workflowHash,
+      members_map_hash: applied.outputs.membersMapHash,
+    }, null, 2)}\n`,
+  );
 
   return {
     root,

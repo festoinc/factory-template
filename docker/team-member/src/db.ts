@@ -56,6 +56,7 @@ const LIFECYCLE_STATE_KEY = "lifecycle_state";
 const LIFECYCLE_OPERATION_KEY = "lifecycle_operation_id";
 const LIFECYCLE_REVISION_KEY = "lifecycle_revision";
 const LIFECYCLE_BOOTSTRAP_KEY = "lifecycle_bootstrap_operation";
+const LIFECYCLE_BOOTSTRAP_OPERATIONS_KEY = "lifecycle_bootstrap_operations";
 
 export interface TaskRecord {
   id: string;
@@ -334,6 +335,31 @@ export class TaskStore {
     }
   }
 
+  private readBootstrapOperations(): Set<string> {
+    const operations = new Set<string>();
+    const raw = this.getMeta(LIFECYCLE_BOOTSTRAP_OPERATIONS_KEY);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const value of parsed) {
+            if (typeof value === "string" && value.trim().length > 0) operations.add(value);
+          }
+        }
+      } catch {
+        // Fall back to the legacy single-operation key below.
+      }
+    }
+    const legacy = this.getMeta(LIFECYCLE_BOOTSTRAP_KEY);
+    if (typeof legacy === "string" && legacy.trim().length > 0) operations.add(legacy);
+    return operations;
+  }
+
+  private writeBootstrapOperations(operations: Set<string>, latest: string): void {
+    this.setMeta(LIFECYCLE_BOOTSTRAP_OPERATIONS_KEY, JSON.stringify([...operations]));
+    this.setMeta(LIFECYCLE_BOOTSTRAP_KEY, latest);
+  }
+
   claimForOperation(operationId: string): LifecycleSnapshot {
     if (typeof operationId !== "string" || operationId.trim().length === 0) {
       throw new LifecycleError("operation_id is required", { status: 400, code: "invalid_operation" });
@@ -341,14 +367,18 @@ export class TaskStore {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const lifecycle = this.readLifecycle();
-      if (lifecycle.state === "held" && lifecycle.operationId === operationId) {
-        this.db.exec("COMMIT");
-        return this.getLifecycle();
-      }
-      if (lifecycle.state === "draining" && lifecycle.operationId === operationId) {
-        this.writeLifecycle("held", operationId, lifecycle.revision + 1);
-      } else if (lifecycle.state === "held" && lifecycle.operationId !== operationId) {
+      if (lifecycle.state === "held") {
+        if (lifecycle.operationId === operationId) {
+          this.db.exec("COMMIT");
+          return this.getLifecycle();
+        }
         throw new LifecycleError("another lifecycle operation owns this member", { status: 409, code: "lifecycle_operation_mismatch", state: lifecycle.state });
+      }
+      if (lifecycle.state === "draining") {
+        if (lifecycle.operationId !== operationId) {
+          throw new LifecycleError("another lifecycle operation owns this member", { status: 409, code: "lifecycle_operation_mismatch", state: lifecycle.state });
+        }
+        this.writeLifecycle("held", operationId, lifecycle.revision + 1);
       } else {
         const counts = this.countByStatus();
         if (counts.queued > 0 || counts.running > 0) {
@@ -366,10 +396,44 @@ export class TaskStore {
 
   initializeStartupHeld(operationId: string): boolean {
     if (typeof operationId !== "string" || operationId.trim().length === 0) return false;
-    if (this.getMeta(LIFECYCLE_BOOTSTRAP_KEY) === operationId) return false;
-    this.claimForOperation(operationId);
-    this.setMeta(LIFECYCLE_BOOTSTRAP_KEY, operationId);
-    return true;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const consumed = this.readBootstrapOperations();
+      if (consumed.has(operationId)) {
+        this.db.exec("COMMIT");
+        return false;
+      }
+      const lifecycle = this.readLifecycle();
+      if (lifecycle.state === "held") {
+        if (lifecycle.operationId === operationId) {
+          consumed.add(operationId);
+          this.writeBootstrapOperations(consumed, operationId);
+        }
+        this.db.exec("COMMIT");
+        return false;
+      }
+      if (lifecycle.state === "draining") {
+        if (lifecycle.operationId !== operationId) {
+          this.db.exec("COMMIT");
+          return false;
+        }
+        this.writeLifecycle("held", operationId, lifecycle.revision + 1);
+        consumed.add(operationId);
+        this.writeBootstrapOperations(consumed, operationId);
+        this.db.exec("COMMIT");
+        return true;
+      }
+      // Ready and retired identities can be staged held; queued/running tasks are
+      // preserved untouched and remain blocked until an explicit resume.
+      this.writeLifecycle("held", operationId, lifecycle.revision + 1);
+      consumed.add(operationId);
+      this.writeBootstrapOperations(consumed, operationId);
+      this.db.exec("COMMIT");
+      return true;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   createTask(message: string, idempotencyKey: string | null = null): { task: TaskRecord; created: boolean } {

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 
 import { writeFileAtomic } from './atomic.mjs';
+import { inspectBootstrap, recordBootstrap } from './bootstrap.mjs';
 import {
   CUSTOM_MEMBER_IMAGE_PROFILE,
   MEMBER_DOCKER_HOST,
@@ -21,7 +22,7 @@ import {
   readReviewKey,
 } from './config.mjs';
 import { DockerClient } from './docker.mjs';
-import { DockerError, InstallError } from './errors.mjs';
+import { ConfigError, DockerError, InstallError } from './errors.mjs';
 import {
   appliedWorkflowRelativePath,
   generateManagedWorkflowYaml,
@@ -58,7 +59,9 @@ import {
   updatePendingState,
   writeJournalFile,
 } from './state.mjs';
-import { canonicalRoleDigest } from './role.mjs';
+import { writeLiveGenerationInfo } from './outputs.mjs';
+import { canonicalRoleDigest, renderEffectiveAgentsMd } from './role.mjs';
+import { resolveInstallSourceSnapshot, writeInstalledSourceManifest } from './source.mjs';
 import {
   buildSharedFingerprints as buildSharedFingerprintsFromPlan,
   parseTeamOptions,
@@ -404,7 +407,7 @@ export function preflightCustomImages(docker, inputs, images) {
     const problems = [];
     let info = null;
     try {
-      info = docker.inspectImage(image.tag);
+      info = docker.inspectImage(image.probeRef || image.tag);
       problems.push(...customImageMetadataProblems(info));
     } catch (err) {
       problems.push(
@@ -413,7 +416,7 @@ export function preflightCustomImages(docker, inputs, images) {
     }
     if (info) {
       try {
-        const probe = docker.probeImage(image.tag, CUSTOM_IMAGE_PROBE_SCRIPT);
+        const probe = docker.probeImage(image.probeRef || image.tag, CUSTOM_IMAGE_PROBE_SCRIPT);
         if (!probe || probe.status !== 0) {
           const output = redact(
             `${(probe && probe.stdout) || ''}${(probe && probe.stderr) || ''}`.trim(),
@@ -480,7 +483,7 @@ export function preflightDockerTooling(docker, inputs, images) {
     }
     let probe;
     try {
-      probe = docker.probeImage(image.tag, DOCKER_TOOLING_PROBE_SCRIPT);
+      probe = docker.probeImage(image.probeRef || image.tag, DOCKER_TOOLING_PROBE_SCRIPT);
     } catch (err) {
       throw new InstallError(
         `Unable to probe Docker CLI, Buildx and Compose in image ${image.tag} for docker_access: isolated member(s) ${routes.join(', ')}: ${redact(
@@ -794,11 +797,12 @@ export async function reconcileDockerAccess(
     sleep = companionSleep,
     installationId = null,
     allowLegacy = true,
+    createOnly = false,
   } = {},
 ) {
   const enabledMembers = inputs.members.filter(isDockerEnabled);
   const enabledByRoute = new Map(enabledMembers.map((member) => [member.route, member]));
-  const managed = docker.listManagedContainers();
+  const managed = createOnly ? [] : docker.listManagedContainers();
 
   for (const container of managed) {
     const labels = (container.Config && container.Config.Labels) || {};
@@ -847,10 +851,13 @@ export async function reconcileDockerAccess(
     });
     const existing = docker.inspectContainer(member.dockerCompanionName);
     if (!existing) {
-      stopOwnedMemberBeforeEngine(docker, member.route);
+      if (!createOnly) stopOwnedMemberBeforeEngine(docker, member.route);
       createDockerCompanion(docker, member, specHash, companionImage, { installationId });
     } else {
       const labels = (existing.Config && existing.Config.Labels) || {};
+      if (createOnly && !labelsOwnedBy(labels, DOCKER_COMPANION_ROLE, member.route, { installationId, allowLegacy: false })) {
+        throw new InstallError(`Cannot resume with an unverified engine for ${member.route}`);
+      }
       const sameSpec =
         labels['factory.spec-hash'] === specHash &&
         existing.Image === companionImage.imageId;
@@ -864,6 +871,7 @@ export async function reconcileDockerAccess(
           );
         }
       } else {
+        if (createOnly) throw new InstallError(`Refusing to replace an existing engine for ${member.route} during first install`);
         stopOwnedMemberBeforeEngine(docker, member.route);
         log(
           `Docker companion for ${member.route}: recreating ${member.dockerCompanionName} (image or configuration changed)`,
@@ -1033,11 +1041,11 @@ function legacyMemberConfigMatches(existing, member) {
   return true;
 }
 
-export function reconcileMembers(docker, inputs, images, { installationId = null, allowLegacy = true } = {}) {
+export function reconcileMembers(docker, inputs, images, { installationId = null, allowLegacy = true, createOnly = false } = {}) {
   const members = inputs.members;
   for (const member of members) ensureMemberDirs(member);
 
-  const managed = docker.listManagedContainers();
+  const managed = createOnly ? [] : docker.listManagedContainers();
   const existingByRoute = new Map();
 
   for (const member of members) {
@@ -1107,6 +1115,7 @@ export function reconcileMembers(docker, inputs, images, { installationId = null
         log(`Member ${member.route}: started existing container ${member.name}`);
       }
     } else {
+      if (createOnly) throw new InstallError(`Refusing to replace ${member.name} during first install`);
       log(
         `Member ${member.route}: recreating ${member.name} (config, instruction, image profile, or image changed)`,
       );
@@ -1145,7 +1154,7 @@ function runNginxContainer(docker, specHash, configPath, { installationId = null
   docker.runDetached(args);
 }
 
-function reconcileNginx(docker, configPath, configContent, { installationId = null } = {}) {
+function reconcileNginx(docker, configPath, configContent, { installationId = null, createOnly = false } = {}) {
   const specHash = computeNginxSpecHash({
     image: NGINX_IMAGE,
     configContent,
@@ -1169,6 +1178,7 @@ function reconcileNginx(docker, configPath, configContent, { installationId = nu
     const installationLabelCurrent = !installationId || labels['factory.installation'] === installationId;
     const sameSpec = labels['factory.spec-hash'] === specHash && installationLabelCurrent;
     if (!sameSpec) {
+      if (createOnly) throw new InstallError('Refusing to replace factory-nginx during first install');
       log('Nginx config changed: recreating factory-nginx to load the new config');
       docker.removeContainer(NGINX_CONTAINER);
       runNginxContainer(docker, specHash, configPath, { installationId });
@@ -1235,7 +1245,7 @@ function createUiContainer(docker, { specHash, imageId, snapshotHash, snapshotDi
 
 function reconcileUi(
   docker,
-  { imageId, snapshotHash, snapshotDir, memberApiToken, reviewKey, uiUser, uiPass, installationId = null },
+  { imageId, snapshotHash, snapshotDir, memberApiToken, reviewKey, uiUser, uiPass, installationId = null, createOnly = false },
 ) {
   const specHash = computeUiSpecHash({
     imageId,
@@ -1279,6 +1289,7 @@ function reconcileUi(
         log(`UI: started existing container ${UI_CONTAINER}`);
       }
     } else {
+      if (createOnly) throw new InstallError('Refusing to replace factory-ui during first install');
       log(`UI: recreating ${UI_CONTAINER} (snapshot, config, or image changed)`);
       docker.removeContainer(UI_CONTAINER);
       createUiContainer(docker, {
@@ -1371,9 +1382,11 @@ function printDiagnostics(docker, inputs, nginxConfigPath, route, includeUi = fa
   }
 
   try {
-    const nginxLogs = docker.logsTail(NGINX_CONTAINER, 200);
-    logError(`--- last logs: ${NGINX_CONTAINER} ---`);
-    logError(nginxLogs === null ? '(no logs available)' : nginxLogs || '(empty)');
+    if (docker.inspectContainer(NGINX_CONTAINER)) {
+      const nginxLogs = docker.logsTail(NGINX_CONTAINER, 200);
+      logError(`--- last logs: ${NGINX_CONTAINER} ---`);
+      logError(nginxLogs === null ? '(no logs available)' : nginxLogs || '(empty)');
+    }
   } catch (err) {
     logError(`unable to read logs for ${NGINX_CONTAINER}: ${redact(err.message)}`);
   }
@@ -1949,6 +1962,7 @@ export async function runInstallUpgrade({
   timeouts = {},
   hooks = null,
   logger = null,
+  sourceRevision = null,
   now = Date.now,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
@@ -2547,12 +2561,15 @@ export async function runInstallUpgrade({
           lockAlreadyHeld: true,
           operationId,
           fromInstaller: true,
+          ...(sourceRevision ? { appliedRevision: sourceRevision } : {}),
+          timeouts: { ...upgradeTimeouts, ...(options.timeouts || {}) },
           ...(serviceJournalCreated ? { adoptedOperationId: operationId } : {}),
           appliedOverride: appliedForPlan,
           installationIdOverride: installationId,
           inputsOverride: inputsForApply,
           flowDefinitionOverride: flowDefinition,
         },
+        timeouts: { ...upgradeTimeouts, ...(options.timeouts || {}) },
         now,
         sleep,
         hooks,
@@ -2667,6 +2684,7 @@ export async function runInstallUpgrade({
     const launcherPath = path.join(repoRoot, 'emergency-stop.sh');
     writeFileAtomic(launcherPath, renderEmergencyLauncher(repoRoot), 0o755);
     const appliedState = committed ? committedState : existingApplied;
+    if (appliedState) writeLiveGenerationInfo(repoRoot, appliedState);
     if (committed && typeof options.afterUpgradeCommit === 'function') {
       await options.afterUpgradeCommit({ appliedState, inputs: inputsForApply, images, reviewKey });
     }
@@ -2757,6 +2775,7 @@ export async function runFreshInstallation({
   operationId = null,
   timeouts = {},
   logger = null,
+  sourceRevision = null,
 }) {
   const logLine = (message) => {
     if (typeof logger === 'function') logger(message);
@@ -2770,21 +2789,37 @@ export async function runFreshInstallation({
   const uiHealthTimeoutMs = timeouts.uiHealth ?? dockerHealthTimeoutMs;
   const dockerReadyTimeoutMs = timeouts.dockerReady ?? 60000;
   let installationId = providedInstallationId;
-  assertFreshInstallationTargetsFree({ repoRoot, docker, inputs });
+  const bootstrap = inspectBootstrap(repoRoot, docker, inputs);
+  if (bootstrap) {
+    installationId = bootstrap.installationId;
+    logLine('Resuming first install with verified resources and preserved member data');
+  } else {
+    assertFreshInstallationTargetsFree({ repoRoot, docker, inputs });
+  }
   if (!installationId) installationId = readInstallationId(repoRoot, { create: true });
 
-    const images = resolveMemberImages(
-      docker,
-      inputs,
-      path.join(repoRoot, 'docker', 'team-member'),
-    );
+    // Keep an already running member on its verified image even if a local
+    // tag moved since the interrupted build.
+    const remaining = inputs.members.filter(member => !bootstrap?.pins.has(member.imageKey));
+    const images = resolveMemberImages(docker, { ...inputs, members: remaining }, path.join(repoRoot, 'docker', 'team-member'));
+    for (const member of inputs.members) {
+      const imageId = bootstrap?.pins.get(member.imageKey);
+      if (!imageId) continue;
+      images.set(member.imageKey, {
+        name: member.imageProfile, profile: member.imageProfile, tag: member.imageTag,
+        imageId, probeRef: imageId, dockerfile: member.dockerfile, contextDir: member.contextDir,
+      });
+    }
     preflightCustomImages(docker, inputs, images);
     preflightDockerTooling(docker, inputs, images);
     const dockerAccessPreflight = preflightDockerAccess(docker, inputs, {
       installationId,
-      allowLegacy: true,
+      allowLegacy: false,
     });
 
+    const reviewKey = configureReview(inputs);
+    const checkpoint = () => recordBootstrap(repoRoot, docker, inputs, installationId);
+    checkpoint();
     if (
       docker.ensureNetwork(NETWORK, {
         labels: installationLabels(installationId, 'network'),
@@ -2795,24 +2830,27 @@ export async function runFreshInstallation({
       logLine(`Docker network ${NETWORK} already exists`);
     }
 
-    const reviewKey = configureReview(inputs);
     await reconcileDockerAccess(docker, inputs, {
       companionImage: dockerAccessPreflight.companionImage,
       readinessTimeoutMs: dockerReadyTimeoutMs,
       installationId,
-      allowLegacy: true,
+      allowLegacy: false,
+      createOnly: true,
     });
-    reconcileMembers(docker, inputs, images, { installationId, allowLegacy: true });
+    reconcileMembers(docker, inputs, images, { installationId, allowLegacy: false, createOnly: true });
+    checkpoint();
 
     logLine('Waiting for member containers to become Docker-healthy');
-    await waitForDockerHealth(docker, inputs.members, dockerHealthTimeoutMs);
+    await waitForDockerHealth(docker, inputs.members, dockerHealthTimeoutMs, { onProgress: logLine });
 
-    logLine(`Building ${UI_IMAGE} from ui`);
-    docker.buildImage(UI_IMAGE, path.join(repoRoot, 'ui'));
-    const uiImageId = docker.imageId(UI_IMAGE);
-    logLine(`Built ${UI_IMAGE} (${uiImageId})`);
+    const existingUi = bootstrap?.containers.services.ui?.container;
+    if (!existingUi) {
+      logLine(`Building ${UI_IMAGE} from ui`);
+      docker.buildImage(UI_IMAGE, path.join(repoRoot, 'ui'));
+    }
+    const uiImageId = existingUi?.Image || docker.imageId(UI_IMAGE);
 
-    const nextGeneration = (0) + 1;
+    const nextGeneration = 1;
     const uiSnapshot = buildUiSnapshot(inputs, flowDefinition);
     const existingManifest = readUiSnapshotManifest(repoRoot);
     const uiGeneration =
@@ -2836,7 +2874,9 @@ export async function runFreshInstallation({
       uiUser: inputs.uiUser,
       uiPass: inputs.uiPass,
       installationId,
+      createOnly: true,
     });
+    checkpoint();
 
     logLine('Waiting for UI container to become Docker-healthy');
     await waitForContainerDockerHealth(
@@ -2870,18 +2910,16 @@ export async function runFreshInstallation({
     });
     logLine('Validated generated nginx config with nginx -t');
 
-    reconcileNginx(docker, nginxConfigPath, nginxConfigContent, { installationId });
+    reconcileNginx(docker, nginxConfigPath, nginxConfigContent, { installationId, createOnly: true });
+    checkpoint();
 
     logLine('Checking member health and auth through nginx');
-    const previousRoutes = Object.keys(null || {}).filter(
-      (route) => !inputs.members.some((member) => member.route === route),
-    );
     await checkGatewayHealth({
       members: inputs.members,
       baseUrl: GATEWAY_URL,
       token: inputs.memberApiToken,
       timeoutMs: httpHealthTimeoutMs,
-      retiredRoutes: previousRoutes,
+      retiredRoutes: [],
     });
     logLine('All members healthy through nginx; Authorization header pass-through verified');
 
@@ -2999,11 +3037,27 @@ export async function runFreshInstallation({
         imageId: dockerAccessPreflight.companionImage.imageId,
       };
     }
+    const sourceSnapshot = (() => {
+      if (sourceRevision) {
+        return {
+          revision: sourceRevision,
+          files: (() => {
+            try {
+              return resolveInstallSourceSnapshot(repoRoot).files;
+            } catch {
+              return [];
+            }
+          })(),
+        };
+      }
+      return resolveInstallSourceSnapshot(repoRoot);
+    })();
     const appliedState = {
       schemaVersion: 1,
       installationId,
       generation: nextGeneration,
       committedAt: new Date().toISOString(),
+      ...(sourceSnapshot?.revision ? { appliedRevision: sourceSnapshot.revision } : {}),
       shared,
       profiles,
       recipes,
@@ -3019,7 +3073,12 @@ export async function runFreshInstallation({
         uiManifestRevision: writtenUi.manifest.revision,
       },
     };
+    if (sourceSnapshot?.revision) {
+      writeInstalledSourceManifest(repoRoot, sourceSnapshot);
+    }
     saveAppliedState(repoRoot, appliedState);
+    writeLiveGenerationInfo(repoRoot, appliedState);
+    fs.rmSync(path.join(runtimeDir(repoRoot), 'bootstrap.json'), { force: true });
     const emergencyLauncherPath = path.join(repoRoot, 'emergency-stop.sh');
     writeFileAtomic(emergencyLauncherPath, renderEmergencyLauncher(repoRoot), 0o755);
     fs.rmSync(path.join(runtimeDir(repoRoot), 'emergency-stop.json'), { force: true });
@@ -3081,6 +3140,10 @@ async function main() {
     if (pathBlockers.length > 0) {
       throw new ConfigError(pathBlockers.join('; '));
     }
+    for (const member of inputs.members) {
+      const role = renderEffectiveAgentsMd(fs.readFileSync(member.instructionAbs, 'utf8'));
+      if (!role.ok) throw new ConfigError(`Invalid role for ${member.route}: ${role.error}`);
+    }
     log(
       `Validated .env and global_config.yaml: provider=${inputs.provider}, members=${inputs.members
         .map((member) => member.route)
@@ -3094,7 +3157,20 @@ async function main() {
     const dockerVersion = docker.info();
     log(`Docker daemon reachable (server ${dockerVersion})`);
 
+    // The source checkout invokes this module once before relocation. All
+    // installation writes run from the marked home after reloading the inputs.
+    if (!planOnly && !fs.existsSync(path.join(repoRoot, '.factory-home'))) {
+      assertFreshInstallationTargetsFree({ repoRoot, docker, inputs });
+      log('First-install preflight passed');
+      return;
+    }
+
     if (planOnly) {
+      const resume = inspectBootstrap(repoRoot, docker, inputs);
+      if (resume) {
+        log('First install is incomplete. Retry .factory/install.sh to reuse verified resources and finish setup.');
+        return;
+      }
       const memberClient = new MemberClient({
         gatewayUrl: GATEWAY_URL,
         token: inputs.memberApiToken,
@@ -3158,10 +3234,11 @@ async function main() {
         if (role === 'nginx' || role === 'ui') return name === 'factory-nginx' || name === 'factory-ui';
         return Boolean(installationIdBefore && labels['factory.installation'] === installationIdBefore);
       });
-    const isUpgrade =
+    const resuming = !existingApplied && inspectBootstrap(repoRoot, docker, inputs);
+    const isUpgrade = !resuming && (
       existingApplied !== null ||
       legacyResourcesPresent ||
-      managedForInstallationPresent;
+      managedForInstallationPresent);
     if (isUpgrade) {
       const upgradeClient = new MemberClient({
         gatewayUrl: GATEWAY_URL,
@@ -3181,6 +3258,7 @@ async function main() {
         lockAlreadyHeld: true,
         timeouts: {
           dockerHealth: dockerHealthTimeoutMs,
+          httpHealth: httpHealthTimeoutMs,
           uiHealth: uiHealthTimeoutMs,
         },
       });
@@ -3216,7 +3294,6 @@ async function main() {
     printSuccess(inputs, freshResult.images, membersMapPath);
   } catch (err) {
     const message = redact(err && err.message ? err.message : String(err));
-    logError(`ERROR ${message}`);
     if (!(err instanceof InstallError)) {
       const stack = redact(err && err.stack ? err.stack : '');
       if (stack) logError(stack);
@@ -3230,6 +3307,11 @@ async function main() {
         uiStarted || err.uiFailure === true,
       );
     }
+    if (lock && fs.existsSync(path.join(runtimeDir(repoRoot), 'bootstrap.json')) &&
+        !fs.existsSync(path.join(runtimeDir(repoRoot), 'applied.json'))) {
+      logError('First install is incomplete. Keep the existing files and retry .factory/install.sh from the project root.');
+    }
+    logError(`ERROR ${message}`);
     process.exitCode = err && err.lockActive ? 2 : 1;
   } finally {
     if (lock) lock.release();

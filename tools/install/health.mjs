@@ -19,13 +19,24 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
   }
 }
 
-export async function waitForDockerHealth(docker, members, timeoutMs = 300000) {
+export async function waitForDockerHealth(docker, members, timeoutMs = 300000, {
+  now = Date.now, pause = sleep, onProgress = () => {},
+} = {}) {
   const pending = new Map(members.map((member) => [member.route, member]));
-  const deadline = Date.now() + timeoutMs;
+  const deadline = now() + timeoutMs;
+  const lastHealth = new Map();
 
   while (pending.size > 0) {
     for (const [route, member] of [...pending.entries()]) {
-      const info = docker.inspectContainer(member.name);
+      const remainingMs = deadline - now();
+      if (remainingMs <= 0) break;
+      let info;
+      try {
+        info = docker.inspectContainer(member.name, { timeoutMs: remainingMs });
+      } catch (error) {
+        if (now() >= deadline) break;
+        throw error;
+      }
       if (!info) {
         throw new HealthError(
           `Member ${route}: container ${member.name} disappeared while waiting for health`,
@@ -47,23 +58,24 @@ export async function waitForDockerHealth(docker, members, timeoutMs = 300000) {
         pending.delete(route);
         continue;
       }
-      if (health === 'unhealthy') {
-        throw new HealthError(
-          `Member ${route}: container ${member.name} reported Docker health "unhealthy"`,
-          { route, container: member.name },
-        );
+      // The entrypoint installs Chromium before starting the HTTP server. Docker
+      // can exhaust its health retries while that setup is still making progress.
+      if (health === 'unhealthy' && lastHealth.get(route) !== health) {
+        onProgress(`Member ${route}: still running but unhealthy. Waiting for startup within the ${timeoutMs} ms Docker health deadline.`);
       }
+      lastHealth.set(route, health);
     }
 
     if (pending.size === 0) break;
-    if (Date.now() >= deadline) {
-      const remaining = [...pending.keys()].join(', ');
+    if (now() >= deadline) {
+      const [first] = pending.values();
+      const remaining = [...pending.keys()].map(route => `${route} (${lastHealth.get(route) ?? 'unknown'})`).join(', ');
       throw new HealthError(
-        `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for Docker health of member(s): ${remaining}`,
-        { route: [...pending.keys()][0], container: `factory-${[...pending.keys()][0]}` },
+        `Timed out after ${timeoutMs} ms waiting for Docker health of ${remaining}. Check docker logs ${first.name}. For slow startup increase FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS.`,
+        { route: first.route, container: first.name },
       );
     }
-    await sleep(1000);
+    await pause(Math.min(1000, Math.max(1, deadline - now())));
   }
 }
 

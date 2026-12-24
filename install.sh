@@ -9,13 +9,6 @@ for arg in "$@"; do
   fi
 done
 
-FRESH_PLAN=0
-if [[ ! -f "${SCRIPT_DIR}/.factory-home" ]]; then
-  if [[ "${PLAN_ONLY}" == "1" ]]; then
-    FRESH_PLAN=1
-  fi
-fi
-
 log() {
   printf '[install] %s\n' "$*"
 }
@@ -46,13 +39,15 @@ if [[ "${PLAN_ONLY}" == "1" ]]; then
   fi
   exec node "${INSTALL_DIR}/install.mjs" "$@"
 fi
-if [[ "${FRESH_PLAN}" == "1" ]]; then
-  die "unreachable fresh plan state"
-fi
 
 command -v npm >/dev/null 2>&1 || die "npm is required"
 command -v docker >/dev/null 2>&1 || die "docker is required"
 docker info >/dev/null 2>&1 || die "Docker daemon is not reachable"
+
+if ! installer_deps_ready; then
+  log "Installing installer dependencies (npm ci)"
+  (cd "${INSTALL_DIR}" && npm ci --no-audit --no-fund)
+fi
 
 # First run from a fresh factory source checkout: relocate everything except
 # .factory/, .git/, and the manager AGENTS.md into .factory/ so the project root
@@ -63,6 +58,16 @@ if [[ ! -f "${SCRIPT_DIR}/.factory-home" ]]; then
     die "${FACTORY_DIR} already exists without a .factory-home marker; refusing to relocate into it"
   fi
 
+  # Validate while the original inputs and Git metadata are still in place.
+  node "${INSTALL_DIR}/install.mjs" "$@"
+  # Capture the release identifier/commit and managed-source digest before the
+  # first run detaches the source checkout from Git metadata.
+  if [[ -f "${INSTALL_DIR}/source.mjs" ]]; then
+    SOURCE_CAPTURE="$(node "${INSTALL_DIR}/source.mjs" capture "${SCRIPT_DIR}" 2>/dev/null || true)"
+    if [[ -n "${SOURCE_CAPTURE}" ]]; then
+      export FACTORY_SOURCE_CAPTURE="${SOURCE_CAPTURE}"
+    fi
+  fi
   log "Relocating factory files into ${FACTORY_DIR} and detaching factory git metadata"
   mkdir -p "${FACTORY_DIR}"
   shopt -s dotglob nullglob
@@ -82,12 +87,6 @@ fi
 
 ROOT_DIR="${SCRIPT_DIR}"
 INSTALL_DIR="${ROOT_DIR}/tools/install"
-
-cd "${INSTALL_DIR}"
-if ! installer_deps_ready; then
-  log "Installing installer dependencies (npm ci)"
-  npm ci --no-audit --no-fund
-fi
 
 cd "${ROOT_DIR}"
 exec node "${INSTALL_DIR}/install.mjs" "$@"

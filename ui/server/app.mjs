@@ -132,6 +132,57 @@ function isAuthorized(req, uiUser, uiPass) {
   return safeEqualString(credentials.user, uiUser) && safeEqualString(credentials.pass, uiPass);
 }
 
+function parseBearerToken(header) {
+  if (typeof header !== 'string') return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match ? match[1] : null;
+}
+
+function isBearerAuthorized(req, expectedToken) {
+  if (typeof expectedToken !== 'string' || expectedToken.length === 0) return false;
+  const provided = parseBearerToken(req.headers.authorization);
+  if (provided === null) return false;
+  return safeEqualString(provided, expectedToken);
+}
+
+function readLiveGeneration(filePath) {
+  if (typeof filePath !== 'string' || filePath.length === 0) {
+    throw new Error('live generation metadata is not configured');
+  }
+  const stat = fs.lstatSync(filePath);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error('live generation metadata is not a regular file');
+  }
+  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.schemaVersion !== 1) {
+    throw new Error('live generation metadata has invalid schema');
+  }
+  if (!Number.isSafeInteger(parsed.generation) || parsed.generation < 1) {
+    throw new Error('live generation metadata has invalid generation');
+  }
+  const safeRelative = (value) =>
+    typeof value === 'string' &&
+    value.length > 0 &&
+    !value.startsWith('/') &&
+    !value.includes('\\') &&
+    !value.split('/').some((part) => part === '' || part === '.' || part === '..');
+  if (!safeRelative(parsed.workflow_file)) {
+    throw new Error('live generation metadata has invalid workflow_file');
+  }
+  for (const field of ['workflow_hash', 'members_map_hash']) {
+    if (typeof parsed[field] !== 'string' || !/^[a-f0-9]{64}$/.test(parsed[field])) {
+      throw new Error(`live generation metadata has invalid ${field}`);
+    }
+  }
+  return {
+    schemaVersion: 1,
+    generation: parsed.generation,
+    workflow_file: parsed.workflow_file,
+    workflow_hash: parsed.workflow_hash,
+    members_map_hash: parsed.members_map_hash,
+  };
+}
+
 const MEMBER_DOCUMENT_ROUTES = new Map([
   ['agents', { memberPath: 'agents-md', filename: 'AGENTS.md' }],
   ['project', { memberPath: 'project-md', filename: 'PROJECT.md' }],
@@ -309,6 +360,7 @@ export function createRequestHandler({
   memberApiToken = '',
   reviewKey = '',
   token = '',
+  generationFile = null,
   requestTimeoutMs = 5000,
   fetchImpl = fetch,
   logger = console,
@@ -348,6 +400,28 @@ export function createRequestHandler({
       }
       const pathname = url.pathname;
       const headOnly = method === 'HEAD';
+
+      if (pathname === '/api/manager/generation') {
+        if (method !== 'GET' && !headOnly) {
+          res.setHeader('Allow', 'GET, HEAD');
+          sendJson(res, 405, { error: 'method not allowed' });
+          return;
+        }
+        if (!isBearerAuthorized(req, resolvedMemberApiToken)) {
+          sendJson(res, 401, { error: 'unauthorized' }, headOnly);
+          return;
+        }
+        try {
+          const live = readLiveGeneration(generationFile);
+          sendJson(res, 200, live, headOnly);
+        } catch {
+          if (typeof logger.warn === 'function') {
+            logger.warn('[factory-ui] live generation metadata is unavailable');
+          }
+          sendJson(res, 503, { error: 'live generation unavailable' }, headOnly);
+        }
+        return;
+      }
 
       if (pathname !== '/health' && !isAuthorized(req, uiUser, uiPass)) {
         res.setHeader('WWW-Authenticate', 'Basic realm="Local Agent Factory", charset="UTF-8"');
@@ -618,6 +692,7 @@ export function createUiServer({
   memberApiToken = '',
   reviewKey = '',
   token = '',
+  generationFile = null,
   requestTimeoutMs = 5000,
   fetchImpl = fetch,
   host = '0.0.0.0',
@@ -635,6 +710,7 @@ export function createUiServer({
     memberApiToken,
     reviewKey,
     token,
+    generationFile,
     requestTimeoutMs,
     fetchImpl,
     logger,

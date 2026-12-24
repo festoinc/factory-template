@@ -262,6 +262,165 @@ test('local control socket enforces operation scoping and one-time held startup'
   assert.equal(statusNormal.json.state, 'ready');
 });
 
+test('startup-held bootstrap is one-time across shared-data containers and rollback restarts', async (t) => {
+  const root = tempRoot(t);
+  let instance = null;
+  t.after(async () => { if (instance) await instance.server.close(); });
+  const opA = 'op-bootstrap-a';
+  const opB = 'op-replacement-b';
+  const opC = 'op-candidate-c';
+
+  // Old bootstrap A starts held under opA and must close admission.
+  instance = await start(root, { env: { FACTORY_START_HELD_OPERATION: opA } });
+  assert.equal(instance.db.getLifecycle().state, 'held');
+  assert.equal(instance.db.getLifecycle().operation_id, opA);
+  const heldTask = await api(instance.server.url, '/api/v1/tasks', {
+    method: 'POST',
+    body: { message: 'rejected-while-held', idempotency_key: 'held-start' },
+  });
+  assert.equal(heldTask.status, 503);
+  assert.equal(heldTask.json.code, 'member_held');
+  const resumeA = await controlSocket(instance.config.lifecycleSocket, { action: 'resume', operation_id: opA });
+  assert.equal(resumeA.ok, true);
+  assert.equal(resumeA.body.state, 'ready');
+  await instance.server.close();
+  instance = null;
+
+  // A queued task already in the shared SQLite database must survive replacement startup.
+  const direct = new TaskStore(path.join(root, 'data', 'state.db'));
+  direct.db.prepare("INSERT INTO tasks (id, message, status, created_at) VALUES (?, ?, 'queued', ?)")
+    .run('tsk_preserved_bootstrap', 'preserved queued work', new Date().toISOString());
+  direct.close();
+
+  // Replacement B shares the data directory and starts held under opB.
+  instance = await start(root, { env: { FACTORY_START_HELD_OPERATION: opB } });
+  assert.equal(instance.db.getLifecycle().state, 'held');
+  assert.equal(instance.db.getLifecycle().operation_id, opB);
+  assert.equal(instance.db.getLifecycle().queued, 1);
+  await sleep(250);
+  assert.equal(instance.runner.started.length, 0, 'held replacement must not claim queued work');
+  await instance.server.close();
+  instance = null;
+
+  // Rollback restarts old A while its stale env still names opA: it must boot,
+  // keep opB's hold, and neither steal the hold nor process queued work.
+  instance = await start(root, { env: { FACTORY_START_HELD_OPERATION: opA } });
+  assert.equal(instance.db.getLifecycle().state, 'held');
+  assert.equal(instance.db.getLifecycle().operation_id, opB);
+  assert.equal(instance.db.getLifecycle().queued, 1);
+  await sleep(250);
+  assert.equal(instance.runner.started.length, 0, 'stale-env A must stay held under opB');
+  const statusHeld = await controlSocket(instance.config.lifecycleSocket, { action: 'status' });
+  assert.equal(statusHeld.body.state, 'held');
+  assert.equal(statusHeld.body.operation_id, opB);
+  const wrongClaim = await controlSocket(instance.config.lifecycleSocket, { action: 'claim', operation_id: opA });
+  assert.equal(wrongClaim.ok, false);
+  assert.equal(wrongClaim.body.code, 'lifecycle_operation_mismatch');
+  const wrongDrain = await controlSocket(instance.config.lifecycleSocket, { action: 'begin-drain', operation_id: opA });
+  assert.equal(wrongDrain.ok, false);
+  assert.equal(wrongDrain.body.code, 'lifecycle_operation_mismatch');
+  const wrongResume = await controlSocket(instance.config.lifecycleSocket, { action: 'resume', operation_id: opA });
+  assert.equal(wrongResume.ok, false);
+  assert.equal(wrongResume.body.code, 'lifecycle_operation_mismatch');
+  assert.equal(instance.db.getTask('tsk_preserved_bootstrap').status, 'queued');
+
+  // Operation B verifies ownership and resumes; the preserved queued task runs.
+  const resumeB = await controlSocket(instance.config.lifecycleSocket, { action: 'resume', operation_id: opB });
+  assert.equal(resumeB.ok, true);
+  assert.equal(resumeB.body.state, 'ready');
+  await waitFor(async () => {
+    const response = await api(instance.server.url, '/api/v1/tasks/tsk_preserved_bootstrap');
+    return response.json.status === 'done';
+  }, 5000, 'preserved queued task after opB resume');
+  await instance.server.close();
+  instance = null;
+
+  // A later normal restart of A with the same stale env does not reapply opA.
+  instance = await start(root, { env: { FACTORY_START_HELD_OPERATION: opA } });
+  assert.equal(instance.db.getLifecycle().state, 'ready');
+  const accepted = await api(instance.server.url, '/api/v1/tasks', {
+    method: 'POST',
+    body: { message: 'normal-restart-work', idempotency_key: 'normal-restart' },
+  });
+  assert.equal(accepted.status, 201);
+  await instance.server.close();
+  instance = null;
+
+  // A fresh candidate C can still stage held once under its own operation.
+  instance = await start(root, { env: { FACTORY_START_HELD_OPERATION: opC } });
+  assert.equal(instance.db.getLifecycle().state, 'held');
+  assert.equal(instance.db.getLifecycle().operation_id, opC);
+  const resumeC = await controlSocket(instance.config.lifecycleSocket, { action: 'resume', operation_id: opC });
+  assert.equal(resumeC.ok, true);
+  assert.equal(resumeC.body.state, 'ready');
+});
+
+test('startup-held metadata is crash-safe, backwards compatible, and does not steal holds or drains', async (t) => {
+  const root = tempRoot(t);
+  const dbPath = path.join(root, 'data', 'state.db');
+  const store = new TaskStore(dbPath);
+  t.after(() => { try { store.close(); } catch { /* ignore */ } });
+
+  // Backwards compatibility: the legacy single-operation key counts as consumed.
+  store.setMeta('lifecycle_bootstrap_operation', 'op-legacy');
+  assert.equal(store.initializeStartupHeld('op-legacy'), false);
+  assert.equal(store.getLifecycle().state, 'ready');
+
+  // Crash safety: a failure while persisting consumed metadata rolls back the hold.
+  const originalSetMeta = store.setMeta.bind(store);
+  let failOnce = true;
+  store.setMeta = (key, value) => {
+    if (key === 'lifecycle_bootstrap_operations' && failOnce) {
+      failOnce = false;
+      throw new Error('simulated metadata write failure');
+    }
+    originalSetMeta(key, value);
+  };
+  assert.throws(() => store.initializeStartupHeld('op-crash-safe'), /simulated metadata write failure/);
+  assert.equal(store.getLifecycle().state, 'ready');
+  assert.equal(store.getMeta('lifecycle_bootstrap_operation'), 'op-legacy');
+  assert.equal(store.getMeta('lifecycle_bootstrap_operations'), null);
+  store.setMeta = originalSetMeta;
+
+  assert.equal(store.initializeStartupHeld('op-crash-safe'), true);
+  assert.equal(store.getLifecycle().state, 'held');
+  assert.equal(store.getLifecycle().operation_id, 'op-crash-safe');
+  assert.equal(store.initializeStartupHeld('op-crash-safe'), false);
+  assert.throws(() => store.claimForOperation('op-other'), (error) => error.code === 'lifecycle_operation_mismatch');
+  assert.throws(() => store.beginDrain('op-other'), /another lifecycle operation owns this member/);
+  assert.equal(store.getLifecycle().state, 'held');
+  assert.equal(store.getLifecycle().operation_id, 'op-crash-safe');
+  store.resumeLifecycle('op-crash-safe');
+
+  // A different operation cannot steal an active drain.
+  store.beginDrain('op-drain');
+  assert.equal(store.initializeStartupHeld('op-blocked-candidate'), false);
+  assert.equal(store.getLifecycle().state, 'draining');
+  assert.equal(store.getLifecycle().operation_id, 'op-drain');
+  assert.throws(() => store.claimForOperation('op-blocked-candidate'), (error) => error.code === 'lifecycle_operation_mismatch');
+  assert.equal(store.getLifecycle().state, 'draining');
+  assert.equal(store.getLifecycle().operation_id, 'op-drain');
+
+  // Same-operation startup hold closes admission but preserves queued work.
+  store.db.prepare("INSERT INTO tasks (id, message, status, created_at) VALUES (?, ?, 'queued', ?)")
+    .run('tsk_drain_preserved', 'preserve me', new Date().toISOString());
+  assert.equal(store.initializeStartupHeld('op-drain'), true);
+  assert.equal(store.getLifecycle().state, 'held');
+  assert.equal(store.getLifecycle().queued, 1);
+  assert.equal(store.initializeStartupHeld('op-drain'), false);
+  assert.equal(store.getLifecycle().state, 'held');
+  assert.equal(store.getLifecycle().queued, 1);
+  store.resumeLifecycle('op-drain');
+  assert.equal(store.getLifecycle().state, 'ready');
+  assert.equal(store.getLifecycle().queued, 1);
+
+  // Malformed new-format metadata falls back to the legacy key without stealing.
+  store.setMeta('lifecycle_bootstrap_operations', '{not-json');
+  store.setMeta('lifecycle_bootstrap_operation', 'op-drain');
+  assert.equal(store.initializeStartupHeld('op-drain'), false);
+  assert.equal(store.getLifecycle().state, 'ready');
+});
+
 test('draining rejects new submissions at the commit boundary, preserves idempotency and finishes accepted work', async (t) => {
   const root = tempRoot(t);
   const firstGate = deferred();

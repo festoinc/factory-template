@@ -13,9 +13,10 @@ Project root (regular non-git folder after install)
       ├─ .env, global_config.yaml, PROJECT.md, flow.yaml,
       │  how_to_work_with_tasks.md, instruction files
       ├─ members-map.yaml, workflows/generation-<N>.yaml  # published manager state (+ generation)
+      ├─ manager.sh, MANAGER.md, OPERATOR.md, API.md  # export + split guides
       ├─ runtime/installation-id, applied.json, pending.json, operations/, install.lock
       ├─ nginx/conf.d/members.conf, nginx/staged/...  # active include dir + staging
-      ├─ ui-data/manifest.json, generations/<gen>/... # versioned read-only UI snapshots
+      ├─ ui-data/manifest.json, generations/<gen>/..., generation.json # UI snapshots + live generation
       └─ members/<route>/workspace, members/<route>/data
               │
 Manager Pi session (cwd = project root)
@@ -29,6 +30,7 @@ Manager Pi session (cwd = project root)
                             factory-nginx (loopback 9000)
                              ├─ /ui/          → factory-ui (dashboard, Basic auth)
                              ├─ /api/ui/      → factory-ui (Basic auth)
+                             ├─ /api/manager/generation → factory-ui (Bearer MEMBER_API_TOKEN)
                              ├─ /             → 302 /ui/
                              └─ /v1/<route>/ → factory-<route>:8080 member API
 
@@ -66,6 +68,10 @@ tools/install/smoke-phase16.mjs  Guarded disposable end-to-end harness
 .env.example          Shared secrets template
 global_config.example.yaml  Member roster template
 INSTALLATION.md       Step-by-step first-time install instructions for an AI agent
+MANAGER.md            Short manager guide / AGENTS.md basis (roster, delegation, gates, evidence)
+OPERATOR.md           Operator guide (install/upgrades/paths/proxy/export/SSH/stop/recovery/delete)
+API.md                Shared API reference (auth, generation compare, tasks, per-member docs)
+manager.sh            Export a verified committed generation as a read-only manager bundle
 ```
 
 ### Installed project layout (after first `./install.sh`)
@@ -482,13 +488,59 @@ instructions through the document API preserves the generated critical section.
 - `.factory/how_to_work_with_tasks.md`: shared guide explaining
   `report_result({outcome, summary, artifacts?, lesson_candidates?})`, status lifecycle, SQLite fields,
   and API result fields; referenced from both member and manager `AGENTS.md`.
-- `templates/manager-AGENTS.md`: manager instructions (delegation API, member
-  document editing API with curl examples/pointer behavior/per-container semantics,
-  workspace handoff, flow execution, human-owned stages, task
-  tracking/external communication, safety). Paths reference the factory home
-  `.factory/`; ends with
+- `MANAGER.md`: short manager guide and basis for the manager's `AGENTS.md`
+  (bundle/context, roster discovery, generation check/stale-delegation stop,
+  delegation, task status, human gates/human-owned stages, evidence, verification,
+  escalation, task tracking/external communication, Git commit handoff).
+- `OPERATOR.md`: operator guide for installation, upgrades, host paths,
+  proxy/HTTPS setup, manager bundle export/refresh, token/SSH handoff, stop,
+  recovery and deletion. `API.md`: shared API reference (auth, generation
+  compare endpoint, task lifecycle/status/idempotency, three per-member document
+  endpoints with `If-Match` revision conflicts, pointer/lesson rules, limits).
+- `templates/manager-AGENTS.md`: short local manager template based on
+  `MANAGER.md`; paths reference the factory home `.factory/`; ends with
   `Please read how to work with tasks here: .factory/how_to_work_with_tasks.md`
   followed by final line `Project details are available in .factory/PROJECT.md`.
+- Separate-host manager export (Phase 18): `.factory/manager.sh export
+  [--base-url https://...] --output DIR` acquires the writer lock, refuses
+  pending operations/mixed generations, verifies `members-map.yaml` and
+  `workflows/generation-<N>.yaml` against applied hashes, reads an explicit
+  allowlist (`manifest.json`, manager-facing `members-map.yaml` without local
+  path fields, referenced workflow, `PROJECT.md`,
+  `how_to_work_with_tasks.md`, `MANAGER.md`, `API.md`), and keeps manager
+  `AGENTS.md` outside the refreshable directory. It never copies `.env`,
+  provider/UI/SSH/review keys, runtime state, roles or member data. Output path
+  validation rejects symlinks in any component (including missing nested
+  outputs), outputs inside or containing the factory home, an `AGENTS.md`
+  target directory, and non-empty targets unless they are verified prior
+  bundles with the exact allowlisted paths, matching byte sizes/SHA-256 and no
+  extra/edited/missing files or symlinks; verification is rechecked immediately
+  before publishing. Staging/bundle directories use `0700` and files `0600`.
+  Staged files and `manifest.json` are fsynced in an exact private sibling
+  staging directory; new targets use an atomic rename, while existing empty
+  targets or refreshes of a verified prior bundle use an atomic directory
+  exchange (`mv --exchange` / `renameat2`) so there is no missing-output window
+  on interruption. Failures
+  clean only that invocation's exact staging path; unrelated sibling
+  `.stage-*`/`.backup-*` names are never scanned, renamed or removed. Exported
+  `manifest.json` records generation, base URL, workflow/map hashes and each
+  file's path/size/SHA-256; managers verify exported files against those hashes
+  and compare generation with authenticated `GET /api/manager/generation`
+  (Bearer `MEMBER_API_TOKEN`). Remote managers compare with `manifest.json`;
+  local managers compare with the committed `.factory/members-map.yaml` and
+  referenced workflow hashes. The endpoint reads `ui-data/generation.json`,
+  which apply invalidates after journaling/backups before published
+  route/workflow changes (returning `503` during cutover) and publishes only
+  after `runtime/applied.json` is saved/verified; rollback/recovery restores old
+  metadata and post-commit metadata write failures stay recoverable committed
+  state (`exit 3` pending journal, recovery republishes). A mismatch stops stale
+  delegation until the bundle is refreshed and the new workflow re-read;
+  successful `team.sh apply` prints the refresh reminder. The committed host
+  map keeps the loopback gateway URL; public HTTPS applies only to the exported
+  roster. During in-place upgrades, old generated nginx configs whose hash
+  differs from the current generator (for example pre-Phase-18 c271d72
+  configs lacking `/api/manager/generation`) are detected by the planner and
+  refreshed/reloaded during migration.
 - `templates/flow.yaml`: workflow template. Every stage requires `owner: member`
   (with `member: <route>`) or `owner: human` (no `member`); `gate: human` is an
   approval checkpoint, separate from ownership.
@@ -710,10 +762,17 @@ An apply is an ordered journaled state machine:
    immutable full generation `.factory/workflows/generation-<N>.yaml` before `members-map.yaml`; switch UI manifest to a new
    versioned generation and verify `/api/ui/config` generation/route set/auth.
    Text-only role updates avoid gateway reloads.
-7. **Commit & resume**: atomically advance `applied.json` generation, then resume
-   surviving held members, verify ready admission, remove old/retired/obsolete
-   containers by verified ID/ownership, clean companion/network/socket resources
-   (preserving engine cache), remove staged markers/backups/journal last.
+7. **Commit & resume**: atomically advance `applied.json` generation and verify
+   it, then publish `ui-data/generation.json` only for that committed state
+   (failure to write it after commit keeps the pending journal for recovery and
+   returns `exit 3`, never rolling back committed state), then resume surviving
+   held members, verify ready admission, remove old/retired/obsolete containers
+   by verified ID/ownership, clean companion/network/socket resources
+   (preserving engine cache), remove staged markers/backups/journal last. Once
+   the rollback journal/backups are durable and before published route/workflow
+   changes begin, `generation.json` is invalidated so the authenticated
+   generation endpoint returns `503` during cutover; rollback and recovery
+   restore the previous committed metadata.
 
 Failures before commit restore previous names/containers/engines, conditionally
 restore roles, restore and revalidate generated outputs/gateway/manager/UI, resume
@@ -750,6 +809,59 @@ lost containers or incompatible data migrations (documented in INSTALLATION.md).
   generation/revision; member status includes `admission_state`; Members shows
   draining/held/unavailable states separately; retired route document/lesson/status
   endpoints return 404.
+
+### In-place upgrades (`upgrade.sh`, `tools/install/upgrade*.mjs`, `source.mjs`)
+
+`upgrade.sh` stages the pinned release (`release-manifest.json` verified against
+explicit managed release paths/modes/hashes; unsafe paths and symlink escapes
+rejected) and its installer dependencies in a temp directory outside the target
+before importing the staged upgrader. `source.mjs` owns release/installed source
+manifests, content digests, known-release hashes and private source capture
+before first-install Git removal. `upgrade.mjs` provides read-only preview
+(unknown/pre-manifest versions, local modifications, source/image/service
+changes, migration preview, downtime/conflicts) and journaled apply: writer
+lock, plan recheck, source backups, source/manifest switch, existing installer
+migration or bootstrap retry, and revision commit. `runtime/upgrade-pending.json`
+plus `runtime/upgrade/<operation-id>/` hold original source backups; pre-commit
+recovery restores source (and uses installer recovery for pending operations),
+while committed or migration-verified recovery finishes cleanup without
+reverting committed work. `runtime/source-manifest.json` records installed
+source; `runtime/applied.json.appliedRevision` records last successfully applied
+source and is preserved by routine team applies. Fresh installs capture the
+release identity/commit and content digest before relocation removes `.git`.
+
+### Separate-host manager export and guides (Phase 18)
+
+`manager.sh` resolves the installed factory home and runs `tools/install/manager.mjs`
+without requiring Docker or `.env`; `exportManagerBundle()` validates an explicit
+base URL (loopback default, public HTTPS only, no credentials/query/fragment),
+refuses outputs inside or containing the factory home, symlinks in any output
+path component (including missing nested outputs), customized `AGENTS.md`
+directories, non-empty non-bundle targets and unverified/tampered prior bundles,
+checks pending journals/lock, then verifies one committed generation against
+`runtime/applied.json` hashes before writing the allowlisted bundle. Prior bundle
+verification requires the exact allowed path set, intact byte sizes/SHA-256 and
+no extra files or symlinks, and is rechecked immediately before publish. Staging
+and bundle directories are `0700` with files `0600`; staged files and manifest are
+fsynced in one exact private sibling temp directory. New outputs publish via
+atomic rename; existing empty outputs or refreshing an existing verified bundle
+use atomic directory exchange (`mv --exchange`/`renameat2`), avoiding any
+missing-output window on
+interruption; failures clean only the exact staging path and never scan or delete
+unrelated prefix-matched sibling artifacts. `GET /api/manager/generation` is
+served by the UI backend with bearer-token auth (not UI Basic auth), proxied by
+nginx, and reads `ui-data/generation.json` written from verified applied state on
+install/apply/recovery; apply invalidates it after journaling/backups before
+cutover changes and rollback/recovery restores old metadata. `MANAGER.md`,
+`OPERATOR.md`, `API.md` and `manager.sh` are in the explicit managed release list
+so in-place upgrades ship them; project-root `AGENTS.md` stays preserved.
+Acceptance tests cover a separate manager directory with no factory home or
+Docker, authenticated task/document interaction through a gateway,
+workflow/route replacement with stale-delegation stop and refreshed human-gate
+observation, host map/instruction preservation, secret exclusion, symlink/ancestor/
+unrelated-directory/tampered-bundle rejection, interrupted export/crashes, concurrent
+operations, live-generation cutover/rollback/recovery through the real UI handler,
+c271d72 nginx refresh and local default URL flow.
 
 ### Migration, stop and delete updates
 

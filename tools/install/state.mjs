@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { writeFileAtomic } from './atomic.mjs';
 import { InstallError } from './errors.mjs';
+import { validateRevisionObject } from './source.mjs';
 
 export const STATE_SCHEMA_VERSION = 1;
 const INSTALLATION_ID_RE = /^[a-f0-9]{32}$/;
@@ -125,6 +126,13 @@ function validateAppliedShape(state) {
   }
   if (state.recipes !== undefined && !isPlainObject(state.recipes)) {
     throw new InstallError('Invalid applied state recipes');
+  }
+  if (state.appliedRevision !== undefined) {
+    try {
+      validateRevisionObject(state.appliedRevision, 'appliedRevision');
+    } catch (error) {
+      throw new InstallError(`Invalid applied state appliedRevision: ${error.message}`);
+    }
   }
   return state;
 }

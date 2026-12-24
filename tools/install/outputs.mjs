@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 
+import { writeFileAtomic } from './atomic.mjs';
 import { InstallError } from './errors.mjs';
 import {
   appliedWorkflowRelativePath,
@@ -23,6 +24,104 @@ export function fileSha256(filePath) {
   } catch {
     return null;
   }
+}
+
+export const LIVE_GENERATION_FILE = 'ui-data/generation.json';
+
+export function buildLiveGenerationInfo(applied) {
+  if (!applied || typeof applied !== 'object' || !applied.outputs || typeof applied.outputs !== 'object') {
+    throw new InstallError('Cannot build live generation metadata without applied output hashes');
+  }
+  const { workflowFile, workflowHash, membersMapHash } = applied.outputs;
+  if (typeof workflowFile !== 'string' || !isSafeRelativeFile(workflowFile)) {
+    throw new InstallError('Applied state has an invalid workflow_file for live generation metadata');
+  }
+  if (typeof workflowHash !== 'string' || !/^[a-f0-9]{64}$/.test(workflowHash)) {
+    throw new InstallError('Applied state has an invalid workflowHash for live generation metadata');
+  }
+  if (typeof membersMapHash !== 'string' || !/^[a-f0-9]{64}$/.test(membersMapHash)) {
+    throw new InstallError('Applied state has an invalid membersMapHash for live generation metadata');
+  }
+  if (!Number.isSafeInteger(applied.generation) || applied.generation < 1) {
+    throw new InstallError('Applied state has an invalid generation for live generation metadata');
+  }
+  return {
+    schemaVersion: 1,
+    generation: applied.generation,
+    workflow_file: workflowFile,
+    workflow_hash: workflowHash,
+    members_map_hash: membersMapHash,
+  };
+}
+
+export function writeLiveGenerationInfo(repoRoot, applied) {
+  const info = buildLiveGenerationInfo(applied);
+  const target = path.join(repoRoot, ...LIVE_GENERATION_FILE.split('/'));
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  writeFileAtomic(target, `${JSON.stringify(info, null, 2)}\n`, 0o644);
+  return info;
+}
+
+export function invalidateLiveGenerationInfo(repoRoot) {
+  const target = path.join(repoRoot, ...LIVE_GENERATION_FILE.split('/'));
+  try {
+    fs.rmSync(target, { force: true });
+  } catch (error) {
+    throw new InstallError(`Unable to invalidate live generation metadata: ${error.message}`);
+  }
+  return true;
+}
+
+export function restoreLiveGenerationInfo(repoRoot, applied) {
+  let valid = false;
+  try {
+    buildLiveGenerationInfo(applied);
+    valid = true;
+  } catch {
+    valid = false;
+  }
+  if (valid) {
+    writeLiveGenerationInfo(repoRoot, applied);
+    return true;
+  }
+  const target = path.join(repoRoot, ...LIVE_GENERATION_FILE.split('/'));
+  if (!fs.existsSync(target)) {
+    invalidateLiveGenerationInfo(repoRoot);
+  }
+  return false;
+}
+
+export function readLiveGenerationInfo(repoRoot) {
+  const target = path.join(repoRoot, ...LIVE_GENERATION_FILE.split('/'));
+  const raw = fs.readFileSync(target, 'utf8');
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new InstallError(`Live generation metadata is invalid JSON: ${error.message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.schemaVersion !== 1) {
+    throw new InstallError('Live generation metadata has an unsupported schema');
+  }
+  if (!Number.isSafeInteger(parsed.generation) || parsed.generation < 1) {
+    throw new InstallError('Live generation metadata has an invalid generation');
+  }
+  if (typeof parsed.workflow_file !== 'string' || !isSafeRelativeFile(parsed.workflow_file)) {
+    throw new InstallError('Live generation metadata has an invalid workflow_file');
+  }
+  if (typeof parsed.workflow_hash !== 'string' || !/^[a-f0-9]{64}$/.test(parsed.workflow_hash)) {
+    throw new InstallError('Live generation metadata has an invalid workflow_hash');
+  }
+  if (typeof parsed.members_map_hash !== 'string' || !/^[a-f0-9]{64}$/.test(parsed.members_map_hash)) {
+    throw new InstallError('Live generation metadata has an invalid members_map_hash');
+  }
+  return {
+    schemaVersion: 1,
+    generation: parsed.generation,
+    workflow_file: parsed.workflow_file,
+    workflow_hash: parsed.workflow_hash,
+    members_map_hash: parsed.members_map_hash,
+  };
 }
 
 export function uiManifestRevision(manifest) {

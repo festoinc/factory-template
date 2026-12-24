@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
-import { applyTeam, recoverTeam } from './apply.mjs';
+import { applyTeam, recoverTeam, resolveApplyTimeouts } from './apply.mjs';
 import { formatPlan, parseTeamOptions, planTeam } from './plan.mjs';
 import {
   createInstalledFixture,
@@ -689,6 +689,33 @@ test('failed rollback gateway probe preserves journal and holds, and retry recov
   assert.equal(loadPendingState(fixture.root), null);
   assert.equal(fixture.docker.inspectContainer('factory-qa').memberData.state, 'ready');
   assert.equal(readRole(fixture, 'qa'), oldRole);
+});
+
+test('apply timeouts follow installer health timeout semantics and remain overridable', () => {
+  const defaults = resolveApplyTimeouts({}, {});
+  assert.equal(defaults.healthMs, 300000);
+  assert.equal(defaults.controlMs, 60000);
+
+  const configured = resolveApplyTimeouts({}, {
+    FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS: '240000',
+    FACTORY_INSTALL_HTTP_HEALTH_TIMEOUT_MS: '45000',
+  });
+  assert.equal(configured.healthMs, 240000);
+  assert.equal(configured.gatewayProbeMs, 45000);
+  assert.equal(configured.uiProbeMs, 45000);
+  assert.equal(configured.controlMs, 60000);
+
+  for (const invalid of ['', '0', '-10', 'not-a-number', 'Infinity']) {
+    const resolved = resolveApplyTimeouts({}, {
+      FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS: invalid,
+      FACTORY_INSTALL_HTTP_HEALTH_TIMEOUT_MS: invalid,
+    });
+    assert.equal(resolved.healthMs, 300000, `invalid env ${invalid}`);
+    assert.equal(resolved.gatewayProbeMs, 10000, `invalid env ${invalid}`);
+  }
+  assert.equal(resolveApplyTimeouts({}, { FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS: '1234.9' }).healthMs, 1234);
+  assert.equal(resolveApplyTimeouts({ healthMs: 777 }, { FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS: '240000' }).healthMs, 777);
+  assert.equal(resolveApplyTimeouts({ dockerHealth: 888 }, { FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS: '240000' }).healthMs, 888);
 });
 
 test('workflow publishing uses immutable generation files with full raw flow and rollback keeps previous generation', async (t) => {

@@ -6,6 +6,66 @@ Local Agent Factory turns a single Docker host into a small, organized software 
 
 Every team member gets its own isolated environment, its own persistent memory, and its own role instructions. Give each one exactly the skills and tools it needs — whether that is coding, research, testing with a real browser, or working with Git.
 
+## Quick start
+
+For a new factory, [prepare the configuration and run the installer](INSTALLATION.md).
+
+For a running factory, edit `.factory/global_config.yaml`, the affected files in
+`.factory/roles/` and any affected stages in `.factory/flow.yaml`. From the project root, run
+
+```sh
+.factory/team.sh plan
+# Review the affected routes, then apply the change.
+.factory/team.sh apply
+```
+
+Changing a role under the same route preserves its history. Replacing a route
+creates a separate identity and retains the old member's data. See the
+[worked example and retry instructions](INSTALLATION.md#changing-a-running-team).
+
+### Run the manager on a separate host
+
+Export one verified committed generation into a read-only manager bundle with
+`.factory/manager.sh export --base-url https://factory.example.org --output
+./manager-bundle` (omit `--base-url` for the local loopback default). The
+manager verifies the exported files against `manifest.json` hashes, compares
+the generation with the authenticated `GET /api/manager/generation` endpoint
+before delegating, and refreshes the atomic bundle after each successful team
+change (wait/retry on `503` during apply cutover/recovery). See the split guides: [MANAGER.md](MANAGER.md) for
+the manager's `AGENTS.md` basis (roster discovery, delegation, task status,
+human gates, evidence, verification, escalation), [OPERATOR.md](OPERATOR.md) for
+installation, upgrades, host paths, proxy/TLS, export, optional SSH, stop,
+recovery and deletion, and [API.md](API.md) for the shared authenticated API
+reference including task lifecycle and the three per-member document endpoints
+with `If-Match` revision conflicts.
+
+### Upgrade an installed factory in place
+
+To update the factory source and run its migration, obtain the new release as a
+separate checkout or archive (never copy it over the existing project) and run
+its `upgrade.sh` against the installed home:
+
+```sh
+./upgrade.sh --target /path/to/project/.factory --plan
+# Review source files, images, services, downtime and role conflicts.
+./upgrade.sh --target /path/to/project/.factory --apply
+```
+
+`--plan` is read-only and works for pre-manifest installs (including
+pre-`team.sh` and `c271d72` layouts without Git); it reports unknown versions,
+matches known release hashes, flags local modifications and supports the same
+`--role-source ROUTE=file|live`, `--restore ROUTE` and `--drain-timeout` options
+as the installer. `--apply` holds the writer lock, journals original source
+files, replaces only the explicit managed release file list, runs the existing
+migration/bootstrap retry and records the installed source revision separately
+from the last successfully applied revision in `runtime/applied.json`. Project
+`AGENTS.md`, `.env`, project/task instructions, roles, flow, custom image
+recipes, keys, member workspaces/data, retired routes and review state are
+preserved. A second `--plan` after success reports no changes. If an upgrade is
+interrupted, re-run the same `--apply` from the external release to recover the
+previous source before commit or finish cleanup after commit. See
+[INSTALLATION.md](INSTALLATION.md#upgrading-an-installed-factory-in-place).
+
 ## Why Local Agent Factory?
 
 - **Real separation between team members** — each employee runs in its own container with a private workspace and persistent data, so their work and context never collide.
@@ -36,7 +96,7 @@ Routine team changes do not require a full reinstall. Shared changes (provider, 
 
 👉 **[Go to the Installation Guide](INSTALLATION.md)**
 
-Looking for the architecture, APIs, scripts, configuration, and internals? See **[Technical Details](TECH_DETAILS.md)**.
+Looking for the architecture, APIs, scripts, configuration, and internals? See **[Technical Details](TECH_DETAILS.md)**. Guides for operating and managing the factory are split into **[OPERATOR.md](OPERATOR.md)** and **[MANAGER.md](MANAGER.md)**, with shared endpoint details in **[API.md](API.md)**.
 
 ## License
 

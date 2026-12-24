@@ -724,6 +724,9 @@ function doDelete() {
     if (fs.existsSync(pendingFile)) {
       fail('refusing to delete during an unresolved apply (runtime/pending.json exists); run .factory/team.sh recover first');
     }
+    if (fs.existsSync(path.join(state.runtimeDir, 'upgrade-pending.json'))) {
+      fail('refusing to delete during an interrupted source upgrade (runtime/upgrade-pending.json exists); finish or recover it with upgrade.sh --apply from the external release first');
+    }
     const opsDir = path.join(state.runtimeDir, 'operations');
     if (fs.existsSync(opsDir) && fs.readdirSync(opsDir).length > 0) {
       fail('refusing to delete while operation artifacts exist under runtime/operations');

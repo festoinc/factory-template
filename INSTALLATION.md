@@ -1,5 +1,49 @@
 # First Installation — Instructions for the AI Agent
 
+## Changing a running team
+
+If the factory already has `.factory/team.sh`, start here. Run commands on the
+factory host from the project root. For example, to replace `security` with
+`qa-architect` in one change, follow these steps.
+
+1. Write `.factory/roles/qa-architect.md`. In `.factory/global_config.yaml`,
+   remove the `security` entry and add `qa-architect` with its model,
+   `instruction_file: roles/qa-architect.md` and any required tools.
+2. Update `.factory/flow.yaml`. Remove `security-check`, insert `e2e-review`
+   after `red-tests` and update all transitions. Preserve any human gates.
+3. Run `.factory/team.sh plan`. Check for `create` on `qa-architect`, `retire`
+   on `security`, and `keep` on the other routes. Resolve any blockers.
+4. Run `.factory/team.sh apply`, then repeat `.factory/team.sh plan` to verify
+   there are no remaining changes. Check the published roster and workflow in the UI.
+
+The new route gets a separate identity. The retired route retains its data.
+To change only a member's responsibilities, keep its route, edit its role file
+and use the same commands. The effective instructions are available through
+`GET /v1/<route>/files/agents-md`. If the live instructions and source file
+conflict, pass `--role-source qa=live` to preserve the API edit, or
+`--role-source qa=file` to apply the host copy. Use the same choice for plan
+and apply. Never delete member data to update a role.
+
+The factory regenerates `members-map.yaml` on publication. A manager on a
+different host uses `.factory/manager.sh export --base-url https://<public-host>
+--output <bundle>` to receive a verified committed generation (read-only
+manifest, manager-facing roster, workflow, project/task instructions, manager
+template and API reference). Keep the manager's customized `AGENTS.md` outside
+the refreshable bundle directory, supply `MEMBER_API_TOKEN` separately, and
+refresh after each successful change. Export publishes atomically (verified
+prior bundles are exchanged without a missing-output window) and the manager
+checks every exported file against `manifest.json` hashes, compares its
+generation with the authenticated `GET /api/manager/generation` endpoint
+(`503` during apply cutover/recovery means wait and retry), and stops stale
+delegation until refreshed. See [MANAGER.md](MANAGER.md),
+[OPERATOR.md](OPERATOR.md) and [API.md](API.md). Editing the factory's generated
+map triggers drift detection.
+
+See [Step 8b](#step-8b--routine-changes-after-installation-teamsh) for restoration,
+recovery and upgrade behavior.
+
+## First installation
+
 You are helping the user install the Local Agent Factory for the first time.
 
 **This is an interactive, consultative installation — not an autonomous one.** Every
@@ -488,14 +532,47 @@ Ask the user to confirm and explicitly authorize the install. Only then run:
 ./install.sh
 ```
 
-On the first run from a fresh checkout, `install.sh` first moves all factory files and
-setup inputs into `.factory/`, removes the factory clone's `.git/`, and re-executes
+On the first run from a fresh checkout, `install.sh` checks dependencies,
+validates inputs and checks for Docker resource conflicts before moving files.
+It then moves all factory files and setup inputs into `.factory/`, removes the factory clone's `.git/`, and re-executes
 itself as `.factory/install.sh`. After that, the project root contains only the hidden
 `.factory/` home (plus `AGENTS.md` once Step 10 creates it) and is a regular non-git
 project folder. Use `.factory/team.sh plan` / `apply` for routine team changes and
 `.factory/install.sh` for repair, migration and shared changes from the project root.
 
-Run with a generous timeout: first run installs host-side installer deps (`npm ci`),
+### Slow startup or an interrupted first install
+
+Playwright members install browser dependencies and download Chromium on first
+start. A running member can temporarily report `unhealthy` during that work.
+The installer waits for health within the configured deadline. A stopped
+or missing member fails the startup check. No browser cache is required.
+
+Both install and live apply use `FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS`
+in milliseconds. The default is 300000 (five minutes). For a slow connection,
+allow ten minutes with the command that matches the current operation.
+
+| Operation | Command from the project root |
+| --- | --- |
+| First run before relocation | `FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS=600000 ./install.sh` |
+| Retry after relocation | `FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS=600000 .factory/install.sh` |
+| Live change | `FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS=600000 .factory/team.sh apply` |
+
+`--drain-timeout` controls how long to wait for accepted work to finish.
+It does not change the startup deadline. If startup fails, check the named
+member's logs, for example `docker logs --tail 100 factory-qa`.
+
+After relocation, keep the same inputs and run `.factory/install.sh --plan`
+to check whether setup can resume. Retry with `.factory/install.sh`. The
+installer checks ownership and reuses matching resources. It keeps a private
+`runtime/bootstrap.json` until the first generation is committed. If an earlier
+installer stopped at member health before creating the map, the updated installer
+can also recognize matching labeled resources using the original installation ID
+and review key. Do not invent a map, remove containers or delete member data.
+If verification fails, investigate the reported mismatch before proceeding.
+
+### What the installer builds
+
+The first run installs host-side installer dependencies (`npm ci`),
 builds each distinct member image profile from `.factory/docker/team-member`
 (`team-member:local` for `default`, `team-member:debian-full` for `debian-full`);
 profiles used by at least one `docker_access: isolated` member are built with
@@ -564,13 +641,14 @@ Notes:
 - On failure: if the failure happens after relocation, inputs now live under
   `.factory/` (`.factory/.env`, `.factory/global_config.yaml`, `.factory/PROJECT.md`,
   `.factory/flow.yaml`, instruction files under `.factory/`); read the printed
-  error/logs, fix them there, and **tell the user what failed and what you propose to
-  change**; get approval before re-running if the change affects project decisions.
-  Re-running `.factory/install.sh` is idempotent:
-  unchanged containers are kept; changed config/image profile/custom recipe or
-  copied build-context input/instruction/`PROJECT.md` content recreates affected
-  members (all members when `PROJECT.md` changes), workspace, `/data`, roles and
-  lessons persist, and unchanged members keep running. Changing one member's image
+  error/logs and **tell the user what failed and what you propose to change**.
+  For an interrupted first install, keep the original inputs and follow the
+  [retry procedure](#slow-startup-or-an-interrupted-first-install).
+  After a successful install, use `.factory/team.sh plan` and `apply` for role
+  changes. Re-running `.factory/install.sh` keeps unchanged containers and
+  recreates members affected by changes to runtime configuration, image profile,
+  custom recipe or build context. Workspaces, `/data`, roles and lessons
+  persist. Changing one member's image
   or custom recipe does not disturb other members, including members sharing an
   unchanged custom recipe. Changing `resources` recreates only that member; changing
   `docker_resources` stops the worker first, replaces only that route's companion,
@@ -664,6 +742,76 @@ State files are private under `.factory/runtime/` (operator-only, files mode `06
 `installation-id`, `applied.json`, `pending.json`, `operations/<operation-id>/` and
 `install.lock`. They never store raw Docker inspect output, env values, tokens,
 private keys or task content; role backups exist only for the pending operation.
+
+---
+
+## Upgrading an installed factory in place
+
+An installed factory has no Git metadata and may predate this updater. Obtain
+the pinned release as a separate checkout or release archive and run its
+`upgrade.sh` from that separate release; never copy a fresh source tree over the
+existing `.factory/` home or run its `install.sh` over the project.
+
+```sh
+./upgrade.sh --target /path/to/project/.factory --plan
+./upgrade.sh --target /path/to/project/.factory --apply
+```
+
+The target is the installed factory home containing `.factory-home` (normally
+`<project>/.factory`). Both legacy layouts are supported: a pre-`team.sh`
+install without lifecycle runtime state and a `c271d72` install with
+`runtime/applied.json`. The release archive/checkout includes
+`release-manifest.json`, which is checked before staging a separate copy of the
+new installer and its `tools/install` dependencies (`npm ci` when the release
+does not already carry staged modules).
+
+**Preview (`--plan`)** is read-only and leaves the target untouched. It verifies
+the target home and installation identity, reads the installed source manifest
+when present, and for a pre-manifest install matches managed files against the
+bundled known release hashes and flags local modifications. It reports:
+
+- installed source revision separately from the last applied revision (unknown
+  versions are reported honestly);
+- every managed source file to add/update, whether it is locally modified,
+  changed images (member runtime / dashboard source) and migration service
+  changes;
+- potential downtime and live role conflicts from the existing migration
+  preview, plus pending-operation or first-install bootstrap blockers.
+
+Use the same per-route role decisions as `install.sh`: `--role-source
+ROUTE=file|live`, `--restore ROUTE` and `--drain-timeout SECONDS`. For example,
+a live API-edited role on a pre-lifecycle install with no baseline requires
+`--role-source ROUTE=live` (or `=file` to apply the host file). Resolve conflicts
+before applying.
+
+**Apply (`--apply`)** acquires the installation writer lock, rechecks the plan
+and refuses conflicting pending operations. It journals the original source
+files (and source manifest) before replacing only the explicit managed release
+list — scripts, installer modules, member runtime source, UI source, templates
+and operator guides. It never synchronizes the whole checkout and does not
+delete unlisted files. It then runs the existing migration (or verified
+bootstrap retry for an interrupted first install), reusing its drain, ownership,
+verification and recovery logic. After successful verification it writes the
+installed source revision in `runtime/source-manifest.json` and the last
+successfully applied revision in `runtime/applied.json`. Routine
+`.factory/team.sh apply` changes preserve that applied revision.
+
+Preserved across upgrades: project-root `AGENTS.md`, `.env`, `PROJECT.md`,
+`how_to_work_with_tasks.md`, `global_config.yaml`, `roles/`, `flow.yaml`,
+`images/` custom recipes, keys, member `members/<route>/{workspace,data}`,
+retired route state, API-edited roles/documents, pending lessons and review
+credentials. Only the existing migration may publish generated configuration
+and state (`members-map.yaml`, workflows, nginx config, UI snapshots).
+
+On failure before commit, the migration rolls back services and upgrade restores
+the previous source files and manifest. After commit, cleanup is finished for
+the committed generation. If the process is interrupted, re-run the same
+external `upgrade.sh --target ... --apply` from the pinned release: the journal
+under `runtime/upgrade-pending.json` drives recovery (restore old source or
+finish committed cleanup) and then retries the upgrade. `runtime/` is private;
+do not edit or delete the journal manually. After a successful upgrade, run
+`--plan` again to confirm `No upgrade changes required.` and `team.sh plan` to
+verify the published roster and workflow.
 
 ---
 
@@ -823,8 +971,10 @@ updates. Ask for the exact repositories/labels/boards/channels or instructions; 
 not assume or invent them. If they do not want tracking yet, record that and say the
 manager must ask before tracking or posting externally.
 
-Copy `.factory/templates/manager-AGENTS.md` → `AGENTS.md` in the project root and
-fill every `CUSTOMIZE` section from the user-approved plan; review the draft with the
+Copy `.factory/templates/manager-AGENTS.md` → `AGENTS.md` in the project root
+(it is based on the short `.factory/MANAGER.md`; shared endpoints are in
+`.factory/API.md`, and host operations are in `.factory/OPERATOR.md`) and fill
+every `CUSTOMIZE` section from the user-approved plan; review the draft with the
 user before finalizing:
 
 - project name and manager-specific notes; keep `.factory/PROJECT.md` as canonical

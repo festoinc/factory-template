@@ -107,10 +107,24 @@ export function buildDisposableMockEntrypoint(repoRoot, modelsJson = MOCK_MODELS
 }
 
 export const MOCK_SERVER = `import http from "node:http";
+const gates = new Set();
+let gatedActive = 0;
 const server = http.createServer((req, res) => {
   let raw = "";
   req.on("data", (chunk) => { raw += chunk; });
   req.on("end", () => {
+    if (req.method === "GET" && req.url === "/__smoke/stats") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ gated_active: gatedActive }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/__smoke/release") {
+      const waiting = gatedActive;
+      for (const release of [...gates]) release();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ released: waiting }));
+      return;
+    }
     let body = {};
     try { body = JSON.parse(raw || "{}"); } catch {}
     const messages = Array.isArray(body.messages) ? body.messages : [];
@@ -120,8 +134,17 @@ const server = http.createServer((req, res) => {
     const contentText = (content) => typeof content === "string" ? content : JSON.stringify(content || "");
     const userText = contentText(lastUser?.content);
     const tools = Array.isArray(body.tools) ? body.tools.map((tool) => tool?.function?.name || tool?.name).filter(Boolean) : [];
+    const gated = /SMOKE_GATED/.test(userText) || /SMOKE_GATED/.test(text);
     const delay = /SMOKE_LONG/.test(userText) || /SMOKE_LONG/.test(text) ? 12000 : 20;
-    setTimeout(() => {
+    let released = false;
+    let releaseGate = null;
+    const respond = () => {
+      if (released) return;
+      released = true;
+      if (gated) {
+        gatedActive -= 1;
+        if (releaseGate) gates.delete(releaseGate);
+      }
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
       const base = { id: "chatcmpl-smoke", object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: "mock-model" };
       const send = (chunk) => res.write("data: " + JSON.stringify(chunk) + "\\n\\n");
@@ -148,13 +171,64 @@ const server = http.createServer((req, res) => {
       const roles = ["DEVELOPER_ROLE_V1", "QA_ROLE_V1", "QA_ROLE_V2", "QA_ROLE_V3", "QA_ROLE_V4", "ARCHITECT_ROLE_V1"].filter((marker) => text.includes(marker));
       send({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "MOCK_ROLES=" + roles.join(",") + " MESSAGE=" + userText }, finish_reason: null }] });
       finish("stop");
-    }, delay);
+    };
+    if (gated) {
+      gatedActive += 1;
+      releaseGate = () => respond();
+      gates.add(releaseGate);
+    } else {
+      setTimeout(respond, delay);
+    }
   });
 });
 server.listen(Number(process.env.SMOKE_MOCK_PORT || 8080), process.env.SMOKE_MOCK_HOST || "0.0.0.0", () => {
   process.stdout.write("MOCK_READY=" + server.address().port + "\\n");
 });
 `;
+
+function normalizeNginxWorkerPids(pids) {
+  if (!Array.isArray(pids)) throw new Error('nginx worker PID list must be an array');
+  const unique = new Set();
+  for (const value of pids) {
+    const pid = String(value).trim();
+    if (!/^[1-9][0-9]*$/.test(pid)) throw new Error(`Invalid nginx worker PID: ${JSON.stringify(value)}`);
+    unique.add(pid);
+  }
+  return [...unique].sort((a, b) => Number(a) - Number(b));
+}
+
+export function parseNginxWorkerPids(dockerTopOutput) {
+  const lines = String(dockerTopOutput || '').split(/\r?\n/);
+  const headerIndex = lines.findIndex((line) => /(^|\s)PID(\s|$)/.test(line) && /\bCMD\b/.test(line));
+  const headerTokens = headerIndex >= 0 ? lines[headerIndex].trim().split(/\s+/) : [];
+  const declaredPidIndex = headerTokens.indexOf('PID');
+  const pidIndex = declaredPidIndex >= 0 ? declaredPidIndex : 1;
+  const pids = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (index === headerIndex) continue;
+    const line = lines[index].trim();
+    if (!line || !line.includes('nginx: worker process')) continue;
+    const tokens = line.split(/\s+/);
+    const pid = tokens[pidIndex];
+    if (!pid || !/^[1-9][0-9]*$/.test(pid)) {
+      throw new Error(`Unable to parse nginx worker PID from docker top line: ${line}`);
+    }
+    pids.push(pid);
+  }
+  return normalizeNginxWorkerPids(pids);
+}
+
+export function validateNginxWorkerBaseline(pids) {
+  const normalized = normalizeNginxWorkerPids(pids);
+  if (normalized.length === 0) throw new Error('Nginx worker baseline is empty');
+  return normalized;
+}
+
+export function newNginxWorkerPids(baseline, current) {
+  const baselinePids = validateNginxWorkerBaseline(baseline);
+  const baselineSet = new Set(baselinePids);
+  return normalizeNginxWorkerPids(current).filter((pid) => !baselineSet.has(pid));
+}
 
 export function buildSmokeHttpHeaders({ token = '', body = undefined, headers = {} } = {}) {
   const finalHeaders = { ...headers };

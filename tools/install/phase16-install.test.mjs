@@ -6,6 +6,8 @@ import test from 'node:test';
 
 import { configureReview, loadAndValidateInputs } from './config.mjs';
 import { runFreshInstallation, runInstallUpgrade } from './install.mjs';
+import { inspectBootstrap } from './bootstrap.mjs';
+import { waitForDockerHealth } from './health.mjs';
 import { planTeam, parseTeamOptions } from './plan.mjs';
 import {
   FakeDocker,
@@ -113,6 +115,120 @@ function makeLegacy(docker, fixture) {
   }
   for (const network of docker.networks.values()) network.Labels = {};
 }
+
+test('cold Playwright setup can outlast Docker health retries within the installer deadline', async () => {
+  let time = 0;
+  const member = { name: 'factory-qa', route: 'qa', playwright: true };
+  const messages = [];
+  const clock = { now: () => time, pause: ms => { time += ms; }, onProgress: msg => messages.push(msg) };
+  const docker = {
+    inspectContainer: () => ({
+      State: { Running: true, Health: { Status: time < 100000 ? 'starting' : time < 180000 ? 'unhealthy' : 'healthy' } },
+    }),
+  };
+  await waitForDockerHealth(docker, [member], 300000, clock);
+  assert.equal(time, 180000);
+  assert.equal(messages.length, 1);
+  time = 0;
+  await assert.rejects(waitForDockerHealth(docker, [member], 110123, clock), /110123 ms.*qa \(unhealthy\).*FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS/);
+  assert.equal(time, 110123);
+  docker.inspectContainer = () => ({ State: { Running: false, Status: 'exited' } });
+  await assert.rejects(waitForDockerHealth(docker, [member], 300000, clock), /not running.*exited/);
+  assert.equal(time, 110123);
+});
+
+for (const legacy of [false, true]) {
+  test(`retry after member startup timeout preserves identity, workspace and review key (${legacy ? 'c271d72' : 'checkpoint'})`, async t => {
+    const root = createFreshRepo(t);
+    writeFile(root, '.factory-home', '');
+    fs.appendFileSync(path.join(root, 'global_config.yaml'), '    playwright: true\n');
+    const docker = new FakeDocker();
+    const run = () => runFreshInstallation({
+      repoRoot: root, docker, inputs: loadAndValidateInputs(root), flowDefinition: loadFlowDefinition(root),
+      timeouts: { dockerHealth: 20, uiHealth: 100, httpHealth: 100 },
+    });
+    const originalRun = docker.runDetached.bind(docker);
+    docker.runDetached = (...args) => {
+      const id = originalRun(...args);
+      if (docker.inspectContainer(id).Name === '/factory-qa') docker.inspectContainer(id).State.Health.Status = 'unhealthy';
+      return id;
+    };
+    await assert.rejects(run(), /Timed out.*qa \(unhealthy\)/);
+    assert.equal(loadAppliedState(root, { required: false }), null);
+    assert.equal(fs.existsSync(path.join(root, 'members-map.yaml')), false);
+    const checkpoint = path.join(root, 'runtime/bootstrap.json');
+    assert.equal(fs.statSync(checkpoint).mode & 0o777, 0o600);
+    assert.doesNotMatch(fs.readFileSync(checkpoint, 'utf8'), /provider-secret-value|member-secret-token|test-pass/);
+    if (legacy) fs.unlinkSync(checkpoint);
+    const key = fs.readFileSync(path.join(root, 'members/.lesson-review-key'), 'utf8');
+    const dev = docker.inspectContainer('factory-dev');
+    const qa = docker.inspectContainer('factory-qa');
+    const mount = qa.Mounts.find(m => m.Destination === '/data');
+    const source = mount.Source;
+    mount.Source = '/elsewhere';
+    const events = [...docker.events];
+    await assert.rejects(run(), /Cannot safely resume.*mount/);
+    mount.Source = source;
+    mount.RW = false;
+    await assert.rejects(run(), /Cannot safely resume.*mount/);
+    mount.RW = true;
+    const labels = qa.Config.Labels;
+    const installationId = labels['factory.installation'];
+    labels['factory.installation'] = 'f'.repeat(32);
+    await assert.rejects(run(), /Cannot safely resume.*factory.installation/);
+    labels['factory.installation'] = installationId;
+    if (!legacy) {
+      qa.Id += '-foreign';
+      await assert.rejects(run(), /container ID/);
+      qa.Id = qa.Id.replace(/-foreign$/, '');
+    }
+    assert.deepEqual(docker.events, events);
+    writeFile(root, 'members/qa/workspace/retained.txt', 'preserve');
+    qa.State.Health.Status = 'healthy';
+    const originalFetch = globalThis.fetch;
+    t.after(() => { globalThis.fetch = originalFetch; });
+    globalThis.fetch = installFetchStub(root);
+    assert.ok(inspectBootstrap(root, docker, loadAndValidateInputs(root)));
+    await run();
+    assert.equal(docker.inspectContainer('factory-dev'), dev);
+    assert.equal(docker.inspectContainer('factory-qa'), qa);
+    assert.equal(loadAppliedState(root).installationId, installationId);
+    assert.equal(fs.readFileSync(path.join(root, 'members/.lesson-review-key'), 'utf8'), key);
+    assert.equal(fs.readFileSync(path.join(root, 'members/qa/workspace/retained.txt'), 'utf8'), 'preserve');
+    assert.equal(fs.existsSync(checkpoint), false);
+    assert.equal(inspectBootstrap(root, docker, loadAndValidateInputs(root)), null);
+  });
+}
+
+test('retry after nginx validation failure verifies original inputs and reuses the UI', async t => {
+  const root = createFreshRepo(t);
+  writeFile(root, '.factory-home', '');
+  const docker = new FakeDocker();
+  const run = () => runFreshInstallation({
+    repoRoot: root, docker, inputs: loadAndValidateInputs(root), flowDefinition: loadFlowDefinition(root),
+    timeouts: { dockerHealth: 500, uiHealth: 500, httpHealth: 500 },
+  });
+  docker.failValidate = true;
+  await assert.rejects(run(), /nginx -t failed/);
+  const ui = docker.inspectContainer('factory-ui');
+  assert.ok(ui);
+  assert.ok(fs.existsSync(path.join(root, 'members-map.yaml')));
+  const role = path.join(root, 'roles/qa.md');
+  const original = fs.readFileSync(role, 'utf8');
+  fs.appendFileSync(role, 'Changed role.\n');
+  const events = [...docker.events];
+  await assert.rejects(run(), /inputs changed/);
+  assert.deepEqual(docker.events, events);
+  fs.writeFileSync(role, original);
+  docker.failValidate = false;
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = installFetchStub(root);
+  await run();
+  assert.equal(docker.inspectContainer('factory-ui'), ui);
+  assert.equal(loadAppliedState(root).generation, 1);
+  assert.equal(fs.existsSync(path.join(root, 'runtime/bootstrap.json')), false);
+});
 
 test('fresh setup commits generation 1 with immutable workflow and follow-up team plan is a no-op', async (t) => {
   const root = createFreshRepo(t);

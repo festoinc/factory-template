@@ -1,0 +1,724 @@
+{
+  "schemaVersion": 1,
+  "releaseId": "factory-f9ff60a38918e87f",
+  "commit": "c271d729a5f53998e24cde56f2fcaeabaf033db0",
+  "sourceModified": true,
+  "contentDigest": "f9ff60a38918e87f8442ab6b44136252ccb8ac6080a1ec2d2ec795b1e28355d4",
+  "files": [
+    {
+      "path": ".env.example",
+      "sha256": "d8c34c3762c2e6304262b4768ea1febbec0a02cd444ae9898f534e9389dfe0be",
+      "mode": 420
+    },
+    {
+      "path": ".gitignore",
+      "sha256": "1e5654e0233557aa84a1a789f64a9790f2009368fc9901e7a733c4a786a996a9",
+      "mode": 420
+    },
+    {
+      "path": "API.md",
+      "sha256": "fefe401daa1e8dad89b777adc19eb7c74d428a73549b06f13fdeefc84e9ebd84",
+      "mode": 420
+    },
+    {
+      "path": "INSTALLATION.md",
+      "sha256": "6995c402349c14704d45855d977747a83f8db8a38afcd80bb77c6b3972114f62",
+      "mode": 420
+    },
+    {
+      "path": "LICENSE",
+      "sha256": "fe700574d179b75260d1122ded4f22a0518206fc8c7b916c6a2f5c03d3d83308",
+      "mode": 420
+    },
+    {
+      "path": "MANAGER.md",
+      "sha256": "afac68632fd44ba82fc452d4b0ed5ca097ef6c07a2b4ebacdcbb28e661ce1308",
+      "mode": 420
+    },
+    {
+      "path": "OPERATOR.md",
+      "sha256": "94126d0986cd79c8a7fb15ac7f8fdfdaf4a2273a1a0b704d9d5b4527e13f94d8",
+      "mode": 420
+    },
+    {
+      "path": "README.md",
+      "sha256": "1b36b82fcbaf35e742a2e03092cf3c2741c086a6afb2cc20eb30ccc7de0491f5",
+      "mode": 420
+    },
+    {
+      "path": "TECH_DETAILS.md",
+      "sha256": "d6d1632549af5f5f00de581a357ad172cda48da60561fedb6c6175f6f340d903",
+      "mode": 420
+    },
+    {
+      "path": "delete.sh",
+      "sha256": "e758253d7e571f6cdd9ebe1d4f92905a439ce6b476119b1180cb69a3ca09e11b",
+      "mode": 493
+    },
+    {
+      "path": "docker/team-member/.dockerignore",
+      "sha256": "a9da0b9cad5ac8e8d61197e812527ded31bedfd09a76c1a820d28803e80902f1",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/.gitignore",
+      "sha256": "790e3169bc19b046fe55ba1da6d13b976c28363c8c00462a2195fe5faf260910",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/Dockerfile",
+      "sha256": "a4b070fa5a1dd90d4fc071f07d37feb4f655ad8226d32d8d6859f6ade2bebe23",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/README.md",
+      "sha256": "4855e39bdefe24569403b23b9f3907d762685e5c5331d5d198cee50707e5c1a8",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/docker-entrypoint.sh",
+      "sha256": "03c2a0192dc150339985b424151afe38568c2c492e2be0e1c96828ccb97e1e66",
+      "mode": 493
+    },
+    {
+      "path": "docker/team-member/package-lock.json",
+      "sha256": "87897be4eae74c5acd3b51d10415c99b624dd24c0d9a5a4be7dfe28c72b3d73c",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/package.json",
+      "sha256": "8b261364e08fdb43daf90377ea1e891a364e2566e4bf618e1d1adfdd38c8d5aa",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/config.ts",
+      "sha256": "5d3d5bb726f05d7975b9b79813f2522ae23ee7379494b8a65d49651680fb1936",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/control.ts",
+      "sha256": "4b669d3e3b298735e3b9df59ba73bd765339deb7deb4922a36dab18df38b7967",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/db.ts",
+      "sha256": "a9076d1a7486b60fe4d5477c096d4211b68c8b93bb0bcf6e18d84a98267cf292",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/docker-environment.ts",
+      "sha256": "ca486ee9bbc1f0a886db5b8ec17f1d3a7389fb4e4bc3a1c191933d9a4222cb9d",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/docker-lifecycle.ts",
+      "sha256": "b96b3b6a72e37e5b380cb588e0d0c3384072dfb2c39f26b2275f9f629f1d8f8e",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/document-service.ts",
+      "sha256": "b0eedde67484ba5d7c096601d59fc5a54f3973ab865ccd21571bd341e355082c",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/documents.ts",
+      "sha256": "0ab2adea9e5c0cb3a77b93241a52ec5a7e6131f0c6e9a50b095628806ef91231",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/lessons.ts",
+      "sha256": "bf40e769bd919b7050508500b4aa4c2ef9061af8a27f2afe959318bd4a88cd32",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/lifecycle.ts",
+      "sha256": "94b934eefffe97492d1592dc498dbe61ad15283195afe00bc57e1d89fbcbf81c",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/pi-runner.ts",
+      "sha256": "fa8f32b2595834c0755850c2280825640f9ec3054bbf48995329b9940f3b715d",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/prompts.ts",
+      "sha256": "68c4ac2f3f4d5f369ef80706fdb90bb050bd63427a0443eb066a72f781578e73",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/server.ts",
+      "sha256": "a6cf1501276f95df0f9e80edd5f624a9f0f436a32dfe4b0357d0af6017c14c8c",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/task-environment.ts",
+      "sha256": "785b260cbde13c416b3320fa1383092ebe4365d1e36c2e57bffb9cc424ca6bd2",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/src/worker.ts",
+      "sha256": "7647d8e4101399223f9e8c5a9821b131db06fe7a3c70b7d54a58a6d58aef3840",
+      "mode": 420
+    },
+    {
+      "path": "docker/team-member/tsconfig.json",
+      "sha256": "acab7a9f70b132c2d2494be9b129bc9e23f254405a597a78cc79aee959626975",
+      "mode": 420
+    },
+    {
+      "path": "global_config.example.yaml",
+      "sha256": "2509d353e4f1427e02f64bef44c8cd40f2be27082b168a9cb593895819bbda2c",
+      "mode": 420
+    },
+    {
+      "path": "install.sh",
+      "sha256": "57ea4f4407d0609d1dbbe7c546adaf1b3bbdb2c4992b6c0670b4bb446b25d638",
+      "mode": 493
+    },
+    {
+      "path": "manager.sh",
+      "sha256": "88f82eb31b0c533cef27ade5905f8ed0b65bc92688104668afc3309943384247",
+      "mode": 493
+    },
+    {
+      "path": "stop.sh",
+      "sha256": "b6a94cde4ff850acc43aaba8500c13ce08b40a60889b3683bcbb467fae7a3bac",
+      "mode": 493
+    },
+    {
+      "path": "team.sh",
+      "sha256": "eaa2b7f60dd225d3fe44bc6fe9015bf8083468571dd2fa0f2e99dfaabdba8cba",
+      "mode": 493
+    },
+    {
+      "path": "templates/PROJECT.md",
+      "sha256": "e3347963e281dfca90063501dfa96e24c5967945910df791980acd9144975737",
+      "mode": 420
+    },
+    {
+      "path": "templates/flow.yaml",
+      "sha256": "868887177c120f94bb30091c86fa5c66b20be85216c359bc5a985e771ee95e34",
+      "mode": 420
+    },
+    {
+      "path": "templates/manager-AGENTS.md",
+      "sha256": "efcf5c04cf64cd9afdc75f40a7459be28253f702782c311f22e62113dba25903",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/apply.mjs",
+      "sha256": "dec7a88e9a609cdadaa2372b36116a7ab14130706de17848d9a257f1dcfa77eb",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/atomic.mjs",
+      "sha256": "225025f51d87b6f167f5301070b6275891ef1b9d25af46f0ca28eb288a5a69f9",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/bootstrap.mjs",
+      "sha256": "8f8cfa7c050856dd7b50d505dc12865ae2df2e197c3d9ff5bc357ca56f263eb5",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/config.mjs",
+      "sha256": "e0ced6961c89e067a620693a3034e25407db6a6b3dbe98d89a282db02708cc48",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/docker-constants.mjs",
+      "sha256": "670a3f23396e7c84d02be97ac2d506de97c05b95050811a7c11a1d7dac9721be",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/docker-identity.mjs",
+      "sha256": "91422bd4ef36a10dd5825a1d0479954499679f91543a34aa01d8acfb1d8b079d",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/docker.mjs",
+      "sha256": "518597abd1e34c28230d6e7bd53d80932a39d6f56e0a101b183c9c65bfff8606",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/emergency-stop.sh",
+      "sha256": "05c053829d8e75b2ab83506732d53342925d44c28ce324de7095b2951bad5b36",
+      "mode": 493
+    },
+    {
+      "path": "tools/install/errors.mjs",
+      "sha256": "43ae056398e3149e1883c1d6b43a811ad779c53236ab8c1ba7fac92b1efeb3c8",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/generators.mjs",
+      "sha256": "959a5e6c4c87c5c837b36d2c2b1fe8eda3e3f9f9e1676c770c32b4202606fe6a",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/health.mjs",
+      "sha256": "d2adf7958e5e2046b2ec3f12a54b2fff8a63a8c1d5bcd15b9233b4fefe96e47b",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/install.mjs",
+      "sha256": "24a93dfb08dffa38986430e240b3a9500dc3ec1647138e7def30fce19ae703c0",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/manager-export.mjs",
+      "sha256": "e5ad2ce9b7c18de2f2ec78b1eb46f9b06e2175779b806715e4ed20cf21aab111",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/manager.mjs",
+      "sha256": "617090b27a0554eb8783efdc901fd30c3d8471552cca44aa02c6bdb67bcbbf3a",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/member-client.mjs",
+      "sha256": "2002c94589ee82d490a49b398cbf3740cf24b87ea5d663583647f0411e7c7b39",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/migration.mjs",
+      "sha256": "1ab21a73f932b3b04545fc8dd0c91069a0881c1edbce252fd91610e5bcb11a36",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/outputs.mjs",
+      "sha256": "b04b2b770985d94a1bce470381fb376b49e41e1a1424ca6fa9c7b82d01039256",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/ownership.mjs",
+      "sha256": "e8005b8bb956ca3ff98fbede62d9dcacea6a97a7311373dce7ec6b10d5ff58f7",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/package-lock.json",
+      "sha256": "dc4866fb48cd0481576596fad8d50f4f29518d9becd070ef18d33a58b9123af0",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/package.json",
+      "sha256": "2b36852c9d5b448d340e540fca7769ec85eab89b5bcb447712c99166f378a9bc",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/plan.mjs",
+      "sha256": "ba469f50b9661e8a5ca8b620b4fcca5ea643b7d6c1acde49f38222841d3fdcbb",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/redact.mjs",
+      "sha256": "d898c741db58ea8140ac1582ba7afdfc878e0a96dd505adfed6109e02c21c83a",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/role.mjs",
+      "sha256": "3789a72466629f59f8a2afe6c965bca40dda47d9fd3593e3a58badefd17599f3",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/script-ops.mjs",
+      "sha256": "e679b696b506cb7bc90f472113f9d39b6cbaca1a096d4287316aeec55e2e2756",
+      "mode": 493
+    },
+    {
+      "path": "tools/install/source.mjs",
+      "sha256": "3ccf8d9ffd8ba661f968a0b44bcb09ceccf5eac5711d41bad293d62b3237a65e",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/state.mjs",
+      "sha256": "b58c32264f41122256d07edfb22ce1ff1f200ccb1f02e025967c9226ce84393d",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/team.mjs",
+      "sha256": "3aae3cd90e192df96d65a3e1086fa63c1dc62a499e45542ffb7b0354044521e3",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/ui.mjs",
+      "sha256": "850b7942ece56f1f3359e167be10ca73f22b6a87244f49eb00696722d9d93554",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/upgrade-cli.mjs",
+      "sha256": "112ed608ae09f059a27a895796934219766c07f5530c22f76a9dea4c331ec1de",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/upgrade-stage.mjs",
+      "sha256": "52f90009f5fb52eb20911c5a5503cf918102b9d5c4e7c235a21a9014f44d6b0a",
+      "mode": 420
+    },
+    {
+      "path": "tools/install/upgrade.mjs",
+      "sha256": "328c2011356a8ea657d09e7315763d60cdfdc47aeb2f0cd94857f87f62aa7924",
+      "mode": 420
+    },
+    {
+      "path": "ui/.dockerignore",
+      "sha256": "6f494a7590fed6dc62cd2839c9db063ddf44f3addb6620b8c9f034b41db24e7b",
+      "mode": 420
+    },
+    {
+      "path": "ui/Dockerfile",
+      "sha256": "f301a6e5e36279789de197de2e2cec1c176f2d3a6d781e0062975191e2ebdc8a",
+      "mode": 420
+    },
+    {
+      "path": "ui/index.html",
+      "sha256": "93d0f5ab5a7e94ec686562be0e2321e8f42c9a8d9915eae0f675264649fea087",
+      "mode": 420
+    },
+    {
+      "path": "ui/package-lock.json",
+      "sha256": "6ca17f756be5e9bd0d231eeee804ef429092e4e97cdb2e47fca3d994ddddc6d7",
+      "mode": 420
+    },
+    {
+      "path": "ui/package.json",
+      "sha256": "a0af8f228908e5b4dffce3b54022e2873ff2a8e8c58df46795bb4b1bc4fb8f0c",
+      "mode": 420
+    },
+    {
+      "path": "ui/postcss.config.js",
+      "sha256": "e32657baf631d7c5f4dc67b4b2ee0ec8e7d5b3c41860e09cddce7c0377cd80bc",
+      "mode": 420
+    },
+    {
+      "path": "ui/server/app.mjs",
+      "sha256": "c9b412a0871aad562300d713fac5e23729c4568dd7dd1170ff9aa2420c5f78cf",
+      "mode": 420
+    },
+    {
+      "path": "ui/server/environment.mjs",
+      "sha256": "5ac8d7f42a900cd647d0def4ed4467e698c893ae657eac1a098c489673a65721",
+      "mode": 420
+    },
+    {
+      "path": "ui/server/index.mjs",
+      "sha256": "de07be18dc0cf87f15538de3fa22afc203e7f614b9dd772235dd850aa027665e",
+      "mode": 420
+    },
+    {
+      "path": "ui/server/lessons.mjs",
+      "sha256": "47d2772ac111abeda78b8028472b1c29b262dfa4f76eb7ab9958228ed4615933",
+      "mode": 420
+    },
+    {
+      "path": "ui/server/poller.mjs",
+      "sha256": "1907b679dcb8e1734487c3c9011221e7b0d47d369b0857bb9e7dfeb0870fa24f",
+      "mode": 420
+    },
+    {
+      "path": "ui/server/runtime.mjs",
+      "sha256": "5b61870542294f5760772ffb0c2687a23b66ea5f7e44279879aa35894184a152",
+      "mode": 420
+    },
+    {
+      "path": "ui/server/snapshot.mjs",
+      "sha256": "3fe87574eba7793ae9b309fe4cf59e55139a9b1df07cb2b6f989f6fc782f4692",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/App.tsx",
+      "sha256": "0f2324997973360fc41ac9fb39797ea090cc70dd68317ad0a687da76e5dff0e1",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/components/Markdown.tsx",
+      "sha256": "351a7ea096133d64104224035a03295aed431af2b7354b190ab753c3785083fc",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/components/ui/alert.tsx",
+      "sha256": "ff5e51767243d6f12f1d3b4790c77de0c8ba07fd5c12f93c20f72b53446d181f",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/components/ui/badge.tsx",
+      "sha256": "851a9b988f1288f8e819f470c22958f2cd0f8198b7faa1e0a873c602a1c5d3b1",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/components/ui/button.tsx",
+      "sha256": "871dc52fe978f21b426c0287d4f6e09f3a145e26cbda82f4fe0f6a8a5708f907",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/components/ui/card.tsx",
+      "sha256": "606ab2216c249aab1f02948c1afcfb554953c1ed6f44d527e8c63340d9e3c5a6",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/components/ui/collapsible.tsx",
+      "sha256": "fc591d550d683a8778520eebb2e9a707a934eb87c28f10baef1e75eeb6505d85",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/components/ui/separator.tsx",
+      "sha256": "84252123f58ed530ceaac6f143a937fa76d3259b4f94ee91cd87f2f628d3315c",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/components/ui/skeleton.tsx",
+      "sha256": "72b870e24b800fd58ebe7e594dc01e3bc448d8ac67f36bc0fc9ba9e19818be70",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/index.css",
+      "sha256": "f9c40a97025c500e6dcec86671f17757710d99efd1763a25be5c0ee06565a3ff",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/lib/api.ts",
+      "sha256": "1e4a3db7e8ad4a9eb15d3148c4a6c698f95c9852b6f2e29554d97e7ce7dd720c",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/lib/format.ts",
+      "sha256": "936f371032d9d99335c5cc829f330135340882c31b6e8b2d10d209d5c0525fa2",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/lib/types.ts",
+      "sha256": "b93360326bdaaec95ad4e16ffeece78da4dd6d0045eb5d8e434d5afb23ef6804",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/lib/utils.ts",
+      "sha256": "9304a861c8673bee09e0f12de31773abbde503b02e59dfd74763ddec2e37cf05",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/main.tsx",
+      "sha256": "1e2fc5e75a0c6a732a4e26c1b32b6d61a6a1785eb8e10e69d54daca7c127cf83",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/pages/FlowPage.tsx",
+      "sha256": "6a9f3199bf5b41d8c2ab73ec266080df9d9283ece84ff06fafb08979d17da7bd",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/pages/LessonsPage.tsx",
+      "sha256": "1a04767270fe2f8624762d0fdd51b60e05e056537348037e20479104cd194529",
+      "mode": 420
+    },
+    {
+      "path": "ui/src/pages/MembersPage.tsx",
+      "sha256": "a7cd10440de00188651455548c1b923037a5f6a32319fee95c534745759d47d0",
+      "mode": 420
+    },
+    {
+      "path": "ui/tailwind.config.js",
+      "sha256": "29cd58f6be876358bcb7949679583a15de2e149f4c1a6c29e5efd929584a1816",
+      "mode": 420
+    },
+    {
+      "path": "ui/tsconfig.json",
+      "sha256": "a7266d1c85fa6947c70073256d9a73e4c459e97b0b4ef24b5c48dcab498ef4c5",
+      "mode": 420
+    },
+    {
+      "path": "ui/vite.config.ts",
+      "sha256": "9897e7b095ce4cdde2b87180ebe038a58e57d6b472d0c9955a1424174a5eaab4",
+      "mode": 420
+    },
+    {
+      "path": "upgrade.sh",
+      "sha256": "d4213be919d5e30592d20b7746e0d7b44d8e206fb3431e3410479f8fa1a7779a",
+      "mode": 493
+    }
+  ],
+  "knownReleases": [
+    {
+      "id": "72b5876",
+      "label": "pre-team.sh",
+      "files": {
+        ".env.example": "d8c34c3762c2e6304262b4768ea1febbec0a02cd444ae9898f534e9389dfe0be",
+        ".gitignore": "1e5654e0233557aa84a1a789f64a9790f2009368fc9901e7a733c4a786a996a9",
+        "INSTALLATION.md": "c3beb0723a5f666c2d3b87bb50fb4e9aead1840028c8eed6115a2b060d4e89b1",
+        "LICENSE": "fe700574d179b75260d1122ded4f22a0518206fc8c7b916c6a2f5c03d3d83308",
+        "README.md": "694e8a7b330c04271e7a3d95a2afee7a5a190948724e8f5e299ad8051929375b",
+        "TECH_DETAILS.md": "15ee57b85a312e1837d7d47c69643538fd16bf22a2c052c9a29ca5c966971b75",
+        "delete.sh": "808c53ebf8635cfb5ad342b222537bc5e41bace546a0bc8b25fb72c629ba4370",
+        "docker/team-member/.dockerignore": "a9da0b9cad5ac8e8d61197e812527ded31bedfd09a76c1a820d28803e80902f1",
+        "docker/team-member/.gitignore": "790e3169bc19b046fe55ba1da6d13b976c28363c8c00462a2195fe5faf260910",
+        "docker/team-member/Dockerfile": "a4b070fa5a1dd90d4fc071f07d37feb4f655ad8226d32d8d6859f6ade2bebe23",
+        "docker/team-member/README.md": "18cd1139cab96a5b4571b38e5cd06a40fbe29147fd8069d5a38f7ec35fcf589b",
+        "docker/team-member/docker-entrypoint.sh": "fed1c4c0113b3eb478b6164a3b06b52f11910f85a84a59876f28fb0d05112aeb",
+        "docker/team-member/package-lock.json": "87897be4eae74c5acd3b51d10415c99b624dd24c0d9a5a4be7dfe28c72b3d73c",
+        "docker/team-member/package.json": "215fc8e476ccf4f5f11ed7b51cae2992d5d34a314bc8baeaac3c1353813bb76f",
+        "docker/team-member/src/config.ts": "16706a5aff9162060f6357ae9b7ed0057d88b9ff4973e1f12e903ad392dbd8fd",
+        "docker/team-member/src/db.ts": "5b0888837602d7b254e35b2ebee716d0eac2370ff47012eb22b7074b797663db",
+        "docker/team-member/src/docker-environment.ts": "ca486ee9bbc1f0a886db5b8ec17f1d3a7389fb4e4bc3a1c191933d9a4222cb9d",
+        "docker/team-member/src/docker-lifecycle.ts": "b96b3b6a72e37e5b380cb588e0d0c3384072dfb2c39f26b2275f9f629f1d8f8e",
+        "docker/team-member/src/documents.ts": "d0238305bf1c067a1fa1af158fa211070f109fe6bcc903ec08d485269306ac09",
+        "docker/team-member/src/lessons.ts": "4c5c213761b8b30e86d0f5d1435605dc5696b4c694c03468f15a598c2960aa83",
+        "docker/team-member/src/pi-runner.ts": "fa8f32b2595834c0755850c2280825640f9ec3054bbf48995329b9940f3b715d",
+        "docker/team-member/src/prompts.ts": "68c4ac2f3f4d5f369ef80706fdb90bb050bd63427a0443eb066a72f781578e73",
+        "docker/team-member/src/server.ts": "f8d14d8841242bfac66fbd7e1c31c7e19b6940b4b52f9568fb63a022e552b75e",
+        "docker/team-member/src/task-environment.ts": "785b260cbde13c416b3320fa1383092ebe4365d1e36c2e57bffb9cc424ca6bd2",
+        "docker/team-member/src/worker.ts": "d860362e71ca1e2f14a3c230195bda53f8ab378367923346296ec83fd1b83c12",
+        "docker/team-member/tsconfig.json": "acab7a9f70b132c2d2494be9b129bc9e23f254405a597a78cc79aee959626975",
+        "global_config.example.yaml": "2a9617de38e614ba43255358c6bb0647d4abc360ce6883bf0f74a943ae5f95d6",
+        "install.sh": "74636c75a29beeddebd8415d1f680740eb6b0fd405ce3fb22be8f0eb17d85d8e",
+        "stop.sh": "f597d4ff85dc84d477c40e9672b76cc9e7788fa163b0f113c35463807a02b6f1",
+        "templates/PROJECT.md": "e3347963e281dfca90063501dfa96e24c5967945910df791980acd9144975737",
+        "templates/flow.yaml": "868887177c120f94bb30091c86fa5c66b20be85216c359bc5a985e771ee95e34",
+        "templates/manager-AGENTS.md": "a1a4ff0c71c24ab17b430f2658419d434fd884bb8238eeb33790644f5434564d",
+        "tools/install/atomic.mjs": "225025f51d87b6f167f5301070b6275891ef1b9d25af46f0ca28eb288a5a69f9",
+        "tools/install/config.mjs": "b1f197646c8c6dbfa2b4363d09754a60d383caa00954de3141a203b570dea46a",
+        "tools/install/docker-identity.mjs": "91422bd4ef36a10dd5825a1d0479954499679f91543a34aa01d8acfb1d8b079d",
+        "tools/install/docker.mjs": "07699116e8f5f83b63460674ba6ff58072678a9e48e988d3fd4d5e8eb4fcc56f",
+        "tools/install/errors.mjs": "43ae056398e3149e1883c1d6b43a811ad779c53236ab8c1ba7fac92b1efeb3c8",
+        "tools/install/generators.mjs": "9fdfc821b2d6f1131bc52104bec1c8ec5a31dd7ec3114b66ffd7e1a00e45959b",
+        "tools/install/health.mjs": "3746f596be28d71d3f382b16e80501916baccf8cf15fd03534e854969e0359c2",
+        "tools/install/install.mjs": "30de359d36e2cbcc654f151dc6b91e7d4bc1ee2a04a7a0650354ab8bb31568f5",
+        "tools/install/package-lock.json": "dc4866fb48cd0481576596fad8d50f4f29518d9becd070ef18d33a58b9123af0",
+        "tools/install/package.json": "2b36852c9d5b448d340e540fca7769ec85eab89b5bcb447712c99166f378a9bc",
+        "tools/install/redact.mjs": "d898c741db58ea8140ac1582ba7afdfc878e0a96dd505adfed6109e02c21c83a",
+        "tools/install/ui.mjs": "007f59a526ce2d943837626d8b7de0e5e654a084edd61419cc1f7328a8791e99",
+        "ui/.dockerignore": "6f494a7590fed6dc62cd2839c9db063ddf44f3addb6620b8c9f034b41db24e7b",
+        "ui/Dockerfile": "f301a6e5e36279789de197de2e2cec1c176f2d3a6d781e0062975191e2ebdc8a",
+        "ui/index.html": "93d0f5ab5a7e94ec686562be0e2321e8f42c9a8d9915eae0f675264649fea087",
+        "ui/package-lock.json": "6ca17f756be5e9bd0d231eeee804ef429092e4e97cdb2e47fca3d994ddddc6d7",
+        "ui/package.json": "a0af8f228908e5b4dffce3b54022e2873ff2a8e8c58df46795bb4b1bc4fb8f0c",
+        "ui/postcss.config.js": "e32657baf631d7c5f4dc67b4b2ee0ec8e7d5b3c41860e09cddce7c0377cd80bc",
+        "ui/server/app.mjs": "7c2b3b835b921e8ed127a854971f9b057145fd33cd8063c01bd616eba61bf724",
+        "ui/server/environment.mjs": "5ac8d7f42a900cd647d0def4ed4467e698c893ae657eac1a098c489673a65721",
+        "ui/server/index.mjs": "ec0d7402e3c4402f288b3e2c90a7ccd60f0d8374d585e62a5db2a1f3489c5538",
+        "ui/server/lessons.mjs": "47d2772ac111abeda78b8028472b1c29b262dfa4f76eb7ab9958228ed4615933",
+        "ui/server/poller.mjs": "02902269d0d0873433301f06f34b3a91ab7e16e7a31495b28eb4f206a7766725",
+        "ui/server/snapshot.mjs": "8aac060f1741d58f3491586b590ef0ce5be0709e81d5cf1a2eb706b54076457b",
+        "ui/src/App.tsx": "b86789fc0207a01274dd701d32bd975b05d8e586cd6424282a202449ec3323bd",
+        "ui/src/components/Markdown.tsx": "351a7ea096133d64104224035a03295aed431af2b7354b190ab753c3785083fc",
+        "ui/src/components/ui/alert.tsx": "ff5e51767243d6f12f1d3b4790c77de0c8ba07fd5c12f93c20f72b53446d181f",
+        "ui/src/components/ui/badge.tsx": "851a9b988f1288f8e819f470c22958f2cd0f8198b7faa1e0a873c602a1c5d3b1",
+        "ui/src/components/ui/button.tsx": "871dc52fe978f21b426c0287d4f6e09f3a145e26cbda82f4fe0f6a8a5708f907",
+        "ui/src/components/ui/card.tsx": "606ab2216c249aab1f02948c1afcfb554953c1ed6f44d527e8c63340d9e3c5a6",
+        "ui/src/components/ui/collapsible.tsx": "fc591d550d683a8778520eebb2e9a707a934eb87c28f10baef1e75eeb6505d85",
+        "ui/src/components/ui/separator.tsx": "84252123f58ed530ceaac6f143a937fa76d3259b4f94ee91cd87f2f628d3315c",
+        "ui/src/components/ui/skeleton.tsx": "72b870e24b800fd58ebe7e594dc01e3bc448d8ac67f36bc0fc9ba9e19818be70",
+        "ui/src/index.css": "f9c40a97025c500e6dcec86671f17757710d99efd1763a25be5c0ee06565a3ff",
+        "ui/src/lib/api.ts": "1e4a3db7e8ad4a9eb15d3148c4a6c698f95c9852b6f2e29554d97e7ce7dd720c",
+        "ui/src/lib/format.ts": "936f371032d9d99335c5cc829f330135340882c31b6e8b2d10d209d5c0525fa2",
+        "ui/src/lib/types.ts": "7629bc5ca986dc6f96a0a2d458d92c16cca3d64d74a9dd25f39def4326c20d8f",
+        "ui/src/lib/utils.ts": "9304a861c8673bee09e0f12de31773abbde503b02e59dfd74763ddec2e37cf05",
+        "ui/src/main.tsx": "1e2fc5e75a0c6a732a4e26c1b32b6d61a6a1785eb8e10e69d54daca7c127cf83",
+        "ui/src/pages/FlowPage.tsx": "6a9f3199bf5b41d8c2ab73ec266080df9d9283ece84ff06fafb08979d17da7bd",
+        "ui/src/pages/LessonsPage.tsx": "1a04767270fe2f8624762d0fdd51b60e05e056537348037e20479104cd194529",
+        "ui/src/pages/MembersPage.tsx": "4eeaa39d7c35fe3b8dca2efd1cbd77cfa34c26f119a403955f3a11cf94ffd3fd",
+        "ui/tailwind.config.js": "29cd58f6be876358bcb7949679583a15de2e149f4c1a6c29e5efd929584a1816",
+        "ui/tsconfig.json": "a7266d1c85fa6947c70073256d9a73e4c459e97b0b4ef24b5c48dcab498ef4c5",
+        "ui/vite.config.ts": "9897e7b095ce4cdde2b87180ebe038a58e57d6b472d0c9955a1424174a5eaab4"
+      }
+    },
+    {
+      "id": "c271d72",
+      "label": "c271d72",
+      "files": {
+        ".env.example": "d8c34c3762c2e6304262b4768ea1febbec0a02cd444ae9898f534e9389dfe0be",
+        ".gitignore": "1e5654e0233557aa84a1a789f64a9790f2009368fc9901e7a733c4a786a996a9",
+        "INSTALLATION.md": "29ea686b6319b3e4f9a812c23c1fb7ab4d3a0fa37e5d8a35d9697f56a3d57cda",
+        "LICENSE": "fe700574d179b75260d1122ded4f22a0518206fc8c7b916c6a2f5c03d3d83308",
+        "README.md": "37e322bc199e195220c0d6e31056e22ddf85efc26d924d6b2d11c77ce23d5715",
+        "TECH_DETAILS.md": "ef67870468a0a6a5cfb89de04022be6e050b8a7e91e36b41ef079e92ca377b4e",
+        "delete.sh": "e758253d7e571f6cdd9ebe1d4f92905a439ce6b476119b1180cb69a3ca09e11b",
+        "docker/team-member/.dockerignore": "a9da0b9cad5ac8e8d61197e812527ded31bedfd09a76c1a820d28803e80902f1",
+        "docker/team-member/.gitignore": "790e3169bc19b046fe55ba1da6d13b976c28363c8c00462a2195fe5faf260910",
+        "docker/team-member/Dockerfile": "a4b070fa5a1dd90d4fc071f07d37feb4f655ad8226d32d8d6859f6ade2bebe23",
+        "docker/team-member/README.md": "4855e39bdefe24569403b23b9f3907d762685e5c5331d5d198cee50707e5c1a8",
+        "docker/team-member/docker-entrypoint.sh": "03c2a0192dc150339985b424151afe38568c2c492e2be0e1c96828ccb97e1e66",
+        "docker/team-member/package-lock.json": "87897be4eae74c5acd3b51d10415c99b624dd24c0d9a5a4be7dfe28c72b3d73c",
+        "docker/team-member/package.json": "8b261364e08fdb43daf90377ea1e891a364e2566e4bf618e1d1adfdd38c8d5aa",
+        "docker/team-member/src/config.ts": "5d3d5bb726f05d7975b9b79813f2522ae23ee7379494b8a65d49651680fb1936",
+        "docker/team-member/src/control.ts": "4b669d3e3b298735e3b9df59ba73bd765339deb7deb4922a36dab18df38b7967",
+        "docker/team-member/src/db.ts": "d254d4eba5e68e9c7e65fb613450d64191d5c1f720115dd01fbf4211fa059a3e",
+        "docker/team-member/src/docker-environment.ts": "ca486ee9bbc1f0a886db5b8ec17f1d3a7389fb4e4bc3a1c191933d9a4222cb9d",
+        "docker/team-member/src/docker-lifecycle.ts": "b96b3b6a72e37e5b380cb588e0d0c3384072dfb2c39f26b2275f9f629f1d8f8e",
+        "docker/team-member/src/document-service.ts": "b0eedde67484ba5d7c096601d59fc5a54f3973ab865ccd21571bd341e355082c",
+        "docker/team-member/src/documents.ts": "0ab2adea9e5c0cb3a77b93241a52ec5a7e6131f0c6e9a50b095628806ef91231",
+        "docker/team-member/src/lessons.ts": "bf40e769bd919b7050508500b4aa4c2ef9061af8a27f2afe959318bd4a88cd32",
+        "docker/team-member/src/lifecycle.ts": "94b934eefffe97492d1592dc498dbe61ad15283195afe00bc57e1d89fbcbf81c",
+        "docker/team-member/src/pi-runner.ts": "fa8f32b2595834c0755850c2280825640f9ec3054bbf48995329b9940f3b715d",
+        "docker/team-member/src/prompts.ts": "68c4ac2f3f4d5f369ef80706fdb90bb050bd63427a0443eb066a72f781578e73",
+        "docker/team-member/src/server.ts": "a6cf1501276f95df0f9e80edd5f624a9f0f436a32dfe4b0357d0af6017c14c8c",
+        "docker/team-member/src/task-environment.ts": "785b260cbde13c416b3320fa1383092ebe4365d1e36c2e57bffb9cc424ca6bd2",
+        "docker/team-member/src/worker.ts": "7647d8e4101399223f9e8c5a9821b131db06fe7a3c70b7d54a58a6d58aef3840",
+        "docker/team-member/tsconfig.json": "acab7a9f70b132c2d2494be9b129bc9e23f254405a597a78cc79aee959626975",
+        "global_config.example.yaml": "2509d353e4f1427e02f64bef44c8cd40f2be27082b168a9cb593895819bbda2c",
+        "install.sh": "7beec328e1f1fc93236c563c71919c2ac770c3a2abfa9ac43a6187ca56043556",
+        "stop.sh": "b6a94cde4ff850acc43aaba8500c13ce08b40a60889b3683bcbb467fae7a3bac",
+        "team.sh": "eaa2b7f60dd225d3fe44bc6fe9015bf8083468571dd2fa0f2e99dfaabdba8cba",
+        "templates/PROJECT.md": "e3347963e281dfca90063501dfa96e24c5967945910df791980acd9144975737",
+        "templates/flow.yaml": "868887177c120f94bb30091c86fa5c66b20be85216c359bc5a985e771ee95e34",
+        "templates/manager-AGENTS.md": "7a3b4da30e446abcba8cb4250f13babd0c8e82e951a748a6bd755c6c2f52131f",
+        "tools/install/apply.mjs": "98c815ee1f6ef8a493d32d1c23d4e8a98e7e0135f0048d5f84a1100b30d1bd6c",
+        "tools/install/atomic.mjs": "225025f51d87b6f167f5301070b6275891ef1b9d25af46f0ca28eb288a5a69f9",
+        "tools/install/config.mjs": "e0ced6961c89e067a620693a3034e25407db6a6b3dbe98d89a282db02708cc48",
+        "tools/install/docker-constants.mjs": "670a3f23396e7c84d02be97ac2d506de97c05b95050811a7c11a1d7dac9721be",
+        "tools/install/docker-identity.mjs": "91422bd4ef36a10dd5825a1d0479954499679f91543a34aa01d8acfb1d8b079d",
+        "tools/install/docker.mjs": "518597abd1e34c28230d6e7bd53d80932a39d6f56e0a101b183c9c65bfff8606",
+        "tools/install/emergency-stop.sh": "05c053829d8e75b2ab83506732d53342925d44c28ce324de7095b2951bad5b36",
+        "tools/install/errors.mjs": "43ae056398e3149e1883c1d6b43a811ad779c53236ab8c1ba7fac92b1efeb3c8",
+        "tools/install/generators.mjs": "dcf20d0c83fdd82ae17a2d3060b008039b5a206af3c7448c637a9fc423f382d0",
+        "tools/install/health.mjs": "c8d62944efd55ac07f33d370268e9b4bfa0b407f151408b22899619cd057052e",
+        "tools/install/install.mjs": "519950b83c334e235c75182baef4fc3b6ac47ca6e2dcc6e66bf3d9350ef5e702",
+        "tools/install/member-client.mjs": "2002c94589ee82d490a49b398cbf3740cf24b87ea5d663583647f0411e7c7b39",
+        "tools/install/migration.mjs": "1ab21a73f932b3b04545fc8dd0c91069a0881c1edbce252fd91610e5bcb11a36",
+        "tools/install/outputs.mjs": "ad20cba0451943ccc8700e2361efa787b1469a7f8168ac1d9e96ed901feac00e",
+        "tools/install/ownership.mjs": "e8005b8bb956ca3ff98fbede62d9dcacea6a97a7311373dce7ec6b10d5ff58f7",
+        "tools/install/package-lock.json": "dc4866fb48cd0481576596fad8d50f4f29518d9becd070ef18d33a58b9123af0",
+        "tools/install/package.json": "2b36852c9d5b448d340e540fca7769ec85eab89b5bcb447712c99166f378a9bc",
+        "tools/install/plan.mjs": "ad91a12b06871abf4e957d3fa8c5db7a149088e0387a5f8866db196d8301b8f5",
+        "tools/install/redact.mjs": "d898c741db58ea8140ac1582ba7afdfc878e0a96dd505adfed6109e02c21c83a",
+        "tools/install/role.mjs": "3789a72466629f59f8a2afe6c965bca40dda47d9fd3593e3a58badefd17599f3",
+        "tools/install/script-ops.mjs": "b483f15354b944ee1cf267968a4e0b0b968cfa9e4c0a029a7aceaadca0684b31",
+        "tools/install/state.mjs": "fe745e154f4484f5cfb10335224d9acadc7cf2305323fe8759569c80e9a4102d",
+        "tools/install/team.mjs": "3aae3cd90e192df96d65a3e1086fa63c1dc62a499e45542ffb7b0354044521e3",
+        "tools/install/ui.mjs": "850b7942ece56f1f3359e167be10ca73f22b6a87244f49eb00696722d9d93554",
+        "ui/.dockerignore": "6f494a7590fed6dc62cd2839c9db063ddf44f3addb6620b8c9f034b41db24e7b",
+        "ui/Dockerfile": "f301a6e5e36279789de197de2e2cec1c176f2d3a6d781e0062975191e2ebdc8a",
+        "ui/index.html": "93d0f5ab5a7e94ec686562be0e2321e8f42c9a8d9915eae0f675264649fea087",
+        "ui/package-lock.json": "6ca17f756be5e9bd0d231eeee804ef429092e4e97cdb2e47fca3d994ddddc6d7",
+        "ui/package.json": "a0af8f228908e5b4dffce3b54022e2873ff2a8e8c58df46795bb4b1bc4fb8f0c",
+        "ui/postcss.config.js": "e32657baf631d7c5f4dc67b4b2ee0ec8e7d5b3c41860e09cddce7c0377cd80bc",
+        "ui/server/app.mjs": "1a2a0bb90791572196e316321d002a54364ecd65c9b0543ee6bff9824201d23d",
+        "ui/server/environment.mjs": "5ac8d7f42a900cd647d0def4ed4467e698c893ae657eac1a098c489673a65721",
+        "ui/server/index.mjs": "14e37639380677f39f3944d8437aa4d28cc7761008b263594a04cecc12af667b",
+        "ui/server/lessons.mjs": "47d2772ac111abeda78b8028472b1c29b262dfa4f76eb7ab9958228ed4615933",
+        "ui/server/poller.mjs": "1907b679dcb8e1734487c3c9011221e7b0d47d369b0857bb9e7dfeb0870fa24f",
+        "ui/server/runtime.mjs": "5b61870542294f5760772ffb0c2687a23b66ea5f7e44279879aa35894184a152",
+        "ui/server/snapshot.mjs": "3fe87574eba7793ae9b309fe4cf59e55139a9b1df07cb2b6f989f6fc782f4692",
+        "ui/src/App.tsx": "0f2324997973360fc41ac9fb39797ea090cc70dd68317ad0a687da76e5dff0e1",
+        "ui/src/components/Markdown.tsx": "351a7ea096133d64104224035a03295aed431af2b7354b190ab753c3785083fc",
+        "ui/src/components/ui/alert.tsx": "ff5e51767243d6f12f1d3b4790c77de0c8ba07fd5c12f93c20f72b53446d181f",
+        "ui/src/components/ui/badge.tsx": "851a9b988f1288f8e819f470c22958f2cd0f8198b7faa1e0a873c602a1c5d3b1",
+        "ui/src/components/ui/button.tsx": "871dc52fe978f21b426c0287d4f6e09f3a145e26cbda82f4fe0f6a8a5708f907",
+        "ui/src/components/ui/card.tsx": "606ab2216c249aab1f02948c1afcfb554953c1ed6f44d527e8c63340d9e3c5a6",
+        "ui/src/components/ui/collapsible.tsx": "fc591d550d683a8778520eebb2e9a707a934eb87c28f10baef1e75eeb6505d85",
+        "ui/src/components/ui/separator.tsx": "84252123f58ed530ceaac6f143a937fa76d3259b4f94ee91cd87f2f628d3315c",
+        "ui/src/components/ui/skeleton.tsx": "72b870e24b800fd58ebe7e594dc01e3bc448d8ac67f36bc0fc9ba9e19818be70",
+        "ui/src/index.css": "f9c40a97025c500e6dcec86671f17757710d99efd1763a25be5c0ee06565a3ff",
+        "ui/src/lib/api.ts": "1e4a3db7e8ad4a9eb15d3148c4a6c698f95c9852b6f2e29554d97e7ce7dd720c",
+        "ui/src/lib/format.ts": "936f371032d9d99335c5cc829f330135340882c31b6e8b2d10d209d5c0525fa2",
+        "ui/src/lib/types.ts": "b93360326bdaaec95ad4e16ffeece78da4dd6d0045eb5d8e434d5afb23ef6804",
+        "ui/src/lib/utils.ts": "9304a861c8673bee09e0f12de31773abbde503b02e59dfd74763ddec2e37cf05",
+        "ui/src/main.tsx": "1e2fc5e75a0c6a732a4e26c1b32b6d61a6a1785eb8e10e69d54daca7c127cf83",
+        "ui/src/pages/FlowPage.tsx": "6a9f3199bf5b41d8c2ab73ec266080df9d9283ece84ff06fafb08979d17da7bd",
+        "ui/src/pages/LessonsPage.tsx": "1a04767270fe2f8624762d0fdd51b60e05e056537348037e20479104cd194529",
+        "ui/src/pages/MembersPage.tsx": "a7cd10440de00188651455548c1b923037a5f6a32319fee95c534745759d47d0",
+        "ui/tailwind.config.js": "29cd58f6be876358bcb7949679583a15de2e149f4c1a6c29e5efd929584a1816",
+        "ui/tsconfig.json": "a7266d1c85fa6947c70073256d9a73e4c459e97b0b4ef24b5c48dcab498ef4c5",
+        "ui/vite.config.ts": "9897e7b095ce4cdde2b87180ebe038a58e57d6b472d0c9955a1424174a5eaab4"
+      }
+    }
+  ]
+}

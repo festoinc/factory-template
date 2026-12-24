@@ -41,7 +41,12 @@ import {
   runtimeSummary,
 } from './plan.mjs';
 import { redact } from './redact.mjs';
-import { verifyCommittedOutputs } from './outputs.mjs';
+import {
+  invalidateLiveGenerationInfo,
+  restoreLiveGenerationInfo,
+  verifyCommittedOutputs,
+  writeLiveGenerationInfo,
+} from './outputs.mjs';
 import { validateContainerIdentity } from './ownership.mjs';
 import {
   acquireLock,
@@ -83,13 +88,34 @@ const UI_CONTAINER = 'factory-ui';
 const NGINX_CONTAINER = 'factory-nginx';
 const UI_BASE = 'http://factory-ui:3000';
 const DEFAULT_TIMEOUTS = {
-  healthMs: 60000,
+  healthMs: 300000,
   controlMs: 60000,
   drainPollMs: 200,
   gatewayProbeMs: 10000,
   uiProbeMs: 10000,
   stopTimeoutSeconds: 30,
 };
+
+function timeoutFromEnv(name, fallback, env = process.env) {
+  const raw = env[name];
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.floor(parsed);
+}
+
+export function resolveApplyTimeouts(overrides = {}, env = process.env) {
+  const mapped = { ...(overrides || {}) };
+  if (mapped.healthMs === undefined && mapped.dockerHealth !== undefined) mapped.healthMs = mapped.dockerHealth;
+  if (mapped.gatewayProbeMs === undefined && mapped.httpHealth !== undefined) mapped.gatewayProbeMs = mapped.httpHealth;
+  if (mapped.uiProbeMs === undefined && mapped.httpHealth !== undefined) mapped.uiProbeMs = mapped.httpHealth;
+  const fromEnv = {
+    healthMs: timeoutFromEnv('FACTORY_INSTALL_DOCKER_HEALTH_TIMEOUT_MS', DEFAULT_TIMEOUTS.healthMs, env),
+    gatewayProbeMs: timeoutFromEnv('FACTORY_INSTALL_HTTP_HEALTH_TIMEOUT_MS', DEFAULT_TIMEOUTS.gatewayProbeMs, env),
+    uiProbeMs: timeoutFromEnv('FACTORY_INSTALL_HTTP_HEALTH_TIMEOUT_MS', DEFAULT_TIMEOUTS.uiProbeMs, env),
+  };
+  return { ...DEFAULT_TIMEOUTS, ...fromEnv, ...mapped };
+}
 
 function sha256(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
@@ -134,7 +160,8 @@ async function ensureRecoveryContainerRunning(docker, nameOrId, ownership, { sle
 async function waitForRecoveryControl(memberClient, containerName, { sleep, timeoutMs = 10000 }) {
   const deadline = Date.now() + timeoutMs;
   while (true) {
-    const response = await memberClient.controlStatus(containerName);
+    const remaining = Math.max(1, Math.min(timeoutMs, deadline - Date.now()));
+    const response = await memberClient.controlStatus(containerName, { timeoutMs: remaining });
     if (response && response.ok && isPlainObject(response.body)) return response;
     if (Date.now() >= deadline) {
       throw new InstallError(`Timed out waiting for local lifecycle control on recovery container ${containerName}`);
@@ -153,9 +180,9 @@ function dockerExec(docker, container, args, options = {}) {
   throw new InstallError('Docker client cannot execute commands in containers');
 }
 
-function inspect(docker, name) {
+function inspect(docker, name, options) {
   if (typeof docker.inspectContainer !== 'function') return null;
-  return docker.inspectContainer(name) || null;
+  return (options ? docker.inspectContainer(name, options) : docker.inspectContainer(name)) || null;
 }
 
 function imageIdFor(member, image) {
@@ -375,7 +402,7 @@ async function waitUntil({ timeoutMs, intervalMs = 100, sleep = defaultSleep, no
   let lastError = null;
   while (true) {
     try {
-      const result = await fn();
+      const result = await fn(deadline);
       if (result) return result;
       lastError = null;
     } catch (error) {
@@ -392,8 +419,9 @@ async function waitUntil({ timeoutMs, intervalMs = 100, sleep = defaultSleep, no
 async function waitForMemberHealth(docker, member, containerName, timeouts, sleep, now) {
   return waitUntil(
     { timeoutMs: timeouts.healthMs, intervalMs: timeouts.drainPollMs, sleep, now },
-    () => {
-      const info = inspect(docker, containerName);
+    async (deadline) => {
+      const remaining = Math.max(1, Math.min(timeouts.healthMs, deadline - now()));
+      const info = inspect(docker, containerName, { timeoutMs: remaining });
       if (!info) throw new InstallError(`container ${containerName} disappeared`);
       if (!containerRunning(info)) throw new InstallError(`container ${containerName} is not running`);
       const health = containerHealth(info);
@@ -408,8 +436,9 @@ async function waitForMemberHealth(docker, member, containerName, timeouts, slee
 async function waitForCompanionHealth(docker, companionName, timeouts, sleep, now) {
   return waitUntil(
     { timeoutMs: timeouts.healthMs, intervalMs: timeouts.drainPollMs, sleep, now },
-    () => {
-      const info = inspect(docker, companionName);
+    async (deadline) => {
+      const remaining = Math.max(1, Math.min(timeouts.healthMs, deadline - now()));
+      const info = inspect(docker, companionName, { timeoutMs: remaining });
       if (!info) throw new InstallError(`companion ${companionName} disappeared`);
       if (!containerRunning(info)) throw new InstallError(`companion ${companionName} is not running`);
       return info;
@@ -421,8 +450,9 @@ async function waitForCompanionHealth(docker, companionName, timeouts, sleep, no
 async function waitForControl(memberClient, containerName, timeouts, sleep, now, predicate = () => true, label = 'local member control') {
   return waitUntil(
     { timeoutMs: timeouts.controlMs, intervalMs: timeouts.drainPollMs, sleep, now },
-    async () => {
-      const response = await memberClient.controlStatus(containerName);
+    async (deadline) => {
+      const remaining = Math.max(1, Math.min(timeouts.controlMs, deadline - now()));
+      const response = await memberClient.controlStatus(containerName, { timeoutMs: remaining });
       if (!response || !response.ok || !isPlainObject(response.body)) return null;
       return predicate(response.body) ? response.body : null;
     },
@@ -689,6 +719,7 @@ function backupPreviousOutputs(repoRoot, pending) {
     workflow: path.join(repoRoot, 'applied-workflow.yaml'),
     nginx: paths.activeFile,
     uiManifest: path.join(repoRoot, 'ui-data', 'manifest.json'),
+    generationInfo: path.join(repoRoot, 'ui-data', 'generation.json'),
   };
   const previous = {};
   const journalFiles = {
@@ -696,6 +727,7 @@ function backupPreviousOutputs(repoRoot, pending) {
     workflow: 'outputs/applied-workflow.yaml',
     nginx: 'outputs/nginx-members.conf',
     uiManifest: 'outputs/ui-manifest.json',
+    generationInfo: 'outputs/live-generation.json',
   };
   for (const [key, file] of Object.entries(files)) {
     if (fs.existsSync(file)) {
@@ -718,6 +750,7 @@ function restorePreviousOutputs(repoRoot, pending) {
     workflow: path.join(repoRoot, 'applied-workflow.yaml'),
     nginx: paths.activeFile,
     uiManifest: path.join(repoRoot, 'ui-data', 'manifest.json'),
+    generationInfo: path.join(repoRoot, 'ui-data', 'generation.json'),
   };
   for (const [key, meta] of Object.entries(previous)) {
     const target = targets[key];
@@ -1761,9 +1794,11 @@ async function probeAndVerifyCandidate({
   memberClient,
   containerName,
   expectedLifecycleState = 'held',
+  timeouts = null,
 }) {
   const member = action.member;
-  const probe = await memberClient.probe(containerName);
+  const probeTimeoutMs = Math.max(1, timeouts?.controlMs ?? DEFAULT_TIMEOUTS.controlMs);
+  const probe = await memberClient.probe(containerName, { timeoutMs: probeTimeoutMs });
   if (!probe || !probe.ok || !isPlainObject(probe.body)) {
     throw new InstallError(`Route ${action.route}: local readiness probe failed (${probe?.body?.error || 'no response'})`);
   }
@@ -1785,7 +1820,7 @@ async function probeAndVerifyCandidate({
   if (body.docker_access !== (member.dockerAccess || 'disabled')) {
     throw new InstallError(`Route ${action.route}: Docker access configuration mismatch`);
   }
-  const status = await memberClient.controlStatus(containerName);
+  const status = await memberClient.controlStatus(containerName, { timeoutMs: probeTimeoutMs });
   if (!status || !status.ok || !isPlainObject(status.body)) {
     throw new InstallError(`Route ${action.route}: lifecycle status unavailable after startup`);
   }
@@ -2478,6 +2513,7 @@ export async function applyTeam({
   docker,
   memberClient,
   options = {},
+  timeouts: timeoutsOption = null,
   now = Date.now,
   sleep = defaultSleep,
   hooks = null,
@@ -2490,7 +2526,7 @@ export async function applyTeam({
     lines.push(safe);
     if (typeof logger === 'function') logger(safe);
   };
-  const timeouts = { ...DEFAULT_TIMEOUTS, ...(options.timeouts || {}) };
+  const timeouts = resolveApplyTimeouts({ ...(timeoutsOption || {}), ...(options.timeouts || {}) });
   if (!memberClient) {
     memberClient = new MemberClient({ docker });
   }
@@ -2684,6 +2720,9 @@ export async function applyTeam({
       });
       pending = updatePendingState(repoRoot, { ...pending, operationId }, { phase: 'preflight' });
     }
+    // Once the rollback journal/backups are durable, stop advertising the old
+    // committed generation before any published route/workflow change begins.
+    invalidateLiveGenerationInfo(repoRoot);
     await runHook(hooks, 'afterJournal', 'preflight', { pending, plan });
 
     const failAndRollback = async (error) => {
@@ -2728,6 +2767,15 @@ export async function applyTeam({
         if (rollbackError instanceof TeamCommandError && rollbackError.exitCode === 3) throw rollbackError;
         throw new TeamCommandError(
           `Apply failed and rollback is incomplete: ${rollbackError.message}. Run .factory/team.sh recover`,
+          3,
+          { recoveryIncomplete: true },
+        );
+      }
+      try {
+        restoreLiveGenerationInfo(repoRoot, plan.applied);
+      } catch (metadataError) {
+        throw new TeamCommandError(
+          `Apply failed and rollback restored files, but live generation metadata restoration failed: ${metadataError.message}. Run .factory/team.sh recover`,
           3,
           { recoveryIncomplete: true },
         );
@@ -3194,6 +3242,7 @@ export async function applyTeam({
           memberClient,
           containerName: action.action === 'update-role' ? containerName : containerName,
           expectedLifecycleState: 'held',
+          timeouts,
         });
         await runHook(hooks, 'afterAction', `verify-${action.route}`, { pending, plan, action, roleResult });
       }
@@ -3302,6 +3351,11 @@ export async function applyTeam({
         uiGeneration,
         uiManifest,
         actualOutputs,
+        appliedRevision:
+          options.appliedRevision ??
+          plan.options?.appliedRevision ??
+          plan.applied?.appliedRevision ??
+          null,
       });
       pending = updatePendingState(repoRoot, pending, {
         phase: 'commit',
@@ -3318,11 +3372,22 @@ export async function applyTeam({
         }
       }
       saveAppliedState(repoRoot, newApplied);
-      const savedApplied = loadAppliedState(repoRoot, { required: true });
-      if (savedApplied.generation !== plan.generation.next) {
-        throw new InstallError('Applied state generation verification failed after commit');
+      let savedApplied;
+      try {
+        savedApplied = loadAppliedState(repoRoot, { required: true });
+        if (savedApplied.generation !== plan.generation.next) {
+          throw new InstallError('Applied state generation verification failed after commit');
+        }
+        writeLiveGenerationInfo(repoRoot, savedApplied);
+      } catch (error) {
+        throw new TeamCommandError(
+          `Committed generation ${plan.generation.next}, but live generation metadata publication failed: ${error.message}. Run .factory/team.sh recover`,
+          3,
+          { recoveryIncomplete: true },
+        );
       }
       log(`Committed generation ${savedApplied.generation}`);
+      log('Manager: refresh any exported bundle with .factory/manager.sh export --base-url https://<gateway> --output <bundle> and compare GET /api/manager/generation before delegating new work');
       pending = updatePendingState(repoRoot, pending, { phase: 'committed' });
       await runHook(hooks, 'afterJournal', 'committed', { pending, plan });
 
@@ -3440,6 +3505,7 @@ async function buildNextAppliedState({
   uiGeneration,
   uiManifest,
   actualOutputs,
+  appliedRevision = null,
 }) {
   const applied = plan.applied;
   const next = {
@@ -3447,6 +3513,7 @@ async function buildNextAppliedState({
     installationId: plan.installationId,
     generation: plan.generation.next,
     committedAt: new Date().toISOString(),
+    ...(appliedRevision ? { appliedRevision } : applied.appliedRevision ? { appliedRevision: applied.appliedRevision } : {}),
     shared: {
       ...plan.desiredShared,
       ...(applied.shared?.network ? { network: applied.shared.network } : {}),
@@ -3595,6 +3662,7 @@ export async function recoverTeam({
   docker,
   memberClient,
   options = {},
+  timeouts: timeoutsOption = null,
   now = Date.now,
   sleep = defaultSleep,
   logger = null,
@@ -3605,7 +3673,7 @@ export async function recoverTeam({
     lines.push(safe);
     if (typeof logger === 'function') logger(safe);
   };
-  const timeouts = { ...DEFAULT_TIMEOUTS, ...(options.timeouts || {}) };
+  const timeouts = resolveApplyTimeouts({ ...(timeoutsOption || {}), ...(options.timeouts || {}) });
   if (!memberClient) memberClient = new MemberClient({ docker });
   const emergencyMarker = path.join(runtimeDir(repoRoot), 'emergency-stop.json');
   if (fs.existsSync(emergencyMarker) && !options.fromInstaller) {
@@ -3613,6 +3681,14 @@ export async function recoverTeam({
       ok: false,
       exitCode: 2,
       lines: [...lines, 'ERROR: Factory was emergency-stopped; run .factory/install.sh for an explicit restart before recovery.'],
+      recovered: false,
+    };
+  }
+  if (!options.fromInstaller && fs.existsSync(path.join(runtimeDir(repoRoot), 'upgrade-pending.json'))) {
+    return {
+      ok: false,
+      exitCode: 2,
+      lines: [...lines, 'ERROR: An interrupted external source upgrade is pending; recover it with upgrade.sh --target <factory-home> --apply from the external release.'],
       recovered: false,
     };
   }
@@ -3643,6 +3719,7 @@ export async function recoverTeam({
 
     if (committed) {
       log(`Recovering committed generation ${applied?.generation ?? pending.expected?.nextGeneration}`);
+      if (applied) writeLiveGenerationInfo(repoRoot, applied);
       // Reconstruct minimal plan/input context from current desired inputs for cleanup.
       const inputs = loadAndValidateInputs(repoRoot);
       const flowDefinition = loadFlowForSnapshot(repoRoot);
@@ -3712,6 +3789,7 @@ export async function recoverTeam({
       hooks: null,
     });
     pending = rollbackResult.pending;
+    restoreLiveGenerationInfo(repoRoot, applied);
     clearPendingState(repoRoot, effectiveOp);
     removeOperationDir(repoRoot, effectiveOp);
     try {

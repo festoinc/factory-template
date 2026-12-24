@@ -2,7 +2,7 @@
 
 **Approved direction** — Extend the existing Node.js installer and Docker client on a single host. Keep `install.sh` for setup, repair and upgrades. Add `team.sh plan` and `team.sh apply` for routine changes after installation. Both entry points must use the same member comparison and execution code.
 
-**Status** — Implementation specification. The commands, lifecycle controls and state files described below are deliverables of this phase.
+**Status** — Done. The [acceptance results](#acceptance-results) cover the implementation in `c271d72` plus the subsequent rollback, readiness and smoke test fixes.
 
 The operator workflow is in sections 1–3. Sections 4–8 define how to change a running team. Sections 9–11 cover migration, implementation order and acceptance tests.
 
@@ -287,3 +287,24 @@ Use an isolated Docker environment and a disposable copy of the source. The firs
 6. Repeat apply without edits. Confirm no writes or restarts. Repeat with failed readiness, a document conflict, a drain timeout and a killed apply process. Verify recovery and uninterrupted unrelated routes.
 
 Record commands, results, redacted before-and-after IDs, observed request failures and any skipped environment-dependent checks. Phase 16 is complete when these scenarios pass, the upgrade path is documented and routine changes need neither a full reinstall nor a factory-wide stop.
+
+### Acceptance results
+
+The automated commands above passed on Node.js 24.22.3. All five shell scripts passed syntax checks. The installer passed 98 tests, the member passed 35 and the dashboard passed 19. Both builds succeeded.
+
+The first Docker run on `c271d72` exposed blocked wait requests in the test harness and a failed rollback when an old container reused its startup operation ID. A cold Playwright installation could also exceed the original 60-second readiness timeout. The final run used asynchronous waits, persistent one-time startup operation tracking and the configurable Docker health timeout.
+
+The following commands passed in a disposable copy with `DOCKER_HOST` set to a separate test daemon, `DOCKER_CONTEXT` unset, dummy credentials and a local mock provider. The first command checks the harness settings. The second runs the scenarios.
+
+```sh
+FACTORY_SMOKE_DISPOSABLE=1 node tools/install/smoke-phase16.mjs --check
+FACTORY_SMOKE_DISPOSABLE=1 node tools/install/smoke-phase16.mjs
+```
+
+| Member | Container ID prefixes | Observed result |
+| --- | --- | --- |
+| Developer | `4c9280a59cef` throughout | All 2,292 status requests succeeded. Both developer and QA waits stayed open through the nginx reload when architect joined. |
+| QA | `1223277bb75b` through the role edit, then `646345c8cb71` with Playwright | The running and queued tasks finished under the old role. A racing submission received the expected HTTP 503. The next task used the new role. The workspace and task history survived replacement. |
+| Architect | `9e62bf895f83` before retirement, then `2b8c7e6b629d` after restore | A workflow reference blocked retirement. After reassignment, the last task finished before withdrawal. Restore preserved its history and workspace. |
+
+Failed readiness rolled back to the original QA container. The document conflict, drain timeout, interrupted apply, repeated recovery and no-op checks passed. The test used nonprivileged containers. Separate fixture tests covered Debian QA with an isolated Docker engine. The privileged Docker-in-Docker companion was not launched.
